@@ -5,21 +5,28 @@
 //
 // Keep it simple (Terry Davis style): one person should be able to read all of it.
 
-#define UART 0x10000000UL                 // screen + keyboard chip
-#define UART_DATA   (*(volatile unsigned char *)(UART + 0))
-#define UART_STATUS (*(volatile unsigned char *)(UART + 5))
-#define POWER (*(volatile unsigned int *)0x100000UL)        // power button chip
-#define CLOCK (*(volatile unsigned long *)0x200BFF8UL)      // ticks 10 million times a second
+// The parts that are different on each chip (screen, keyboard, clock, walls, boot)
+// live in arch/<chip>/arch.h. This file is the same on every chip.
 
 typedef unsigned char  u8;
 typedef unsigned short u16;
 typedef unsigned int   u32;
-typedef unsigned long  u64;
+typedef unsigned long long u64;      // always 64 bits (on Windows "long" is only 32)
+
+#include "arch.h"                         // arch/riscv/arch.h or arch/x86/arch.h
 
 // ---------- screen and keyboard ----------
-static void putc(char c) { while ((UART_STATUS & 0x20) == 0) {} UART_DATA = c; }
 static void print(const char *s) { while (*s) putc(*s++); }
-static int key_ready(void) { return UART_STATUS & 0x01; }
+
+// the maddis-os logo: shown at boot, and sent to the island
+#define LOGO_LINES 5
+static const char *const logo[LOGO_LINES] = {
+    " __  __           _     _ _                     ",
+    "|  \\/  | __ _  __| | __| (_)___        ___  ___ ",
+    "| |\\/| |/ _` |/ _` |/ _` | / __|_____ / _ \\/ __|",
+    "| |  | | (_| | (_| | (_| | \\__ \\_____| (_) \\__ \\",
+    "|_|  |_|\\__,_|\\__,_|\\__,_|_|___/      \\___/|___/",
+};
 
 #define BLUE  "\033[1;38;5;45m"   // neon blue
 #define RESET "\033[0m"
@@ -31,26 +38,28 @@ static int starts(const char *s, const char *w) {
     return *s == 0 || *s == ' ';
 }
 static char *add_text(char *d, const char *s) { while (*s) *d++ = *s++; *d = 0; return d; }
-static char *add_num(char *d, unsigned long n) {
+static char *add_num(char *d, u64 n) {
     char t[24]; int i = 0;
     do { t[i++] = '0' + n % 10; n /= 10; } while (n);
     while (i) *d++ = t[--i];
     *d = 0; return d;
 }
-static void print_num(unsigned long n) { char b[24]; add_num(b, n); print(b); }
-static void print_commas(unsigned long n) {          // 11476 -> 11,476
+static void print_num(u64 n) { char b[24]; add_num(b, n); print(b); }
+static void print_commas(u64 n) {          // 11476 -> 11,476
     if (n >= 1000) { print_commas(n / 1000); putc(',');
-        unsigned long r = n % 1000; putc('0' + r / 100); putc('0' + r / 10 % 10); putc('0' + r % 10); }
+        u64 r = n % 1000; putc('0' + r / 100); putc('0' + r / 10 % 10); putc('0' + r % 10); }
     else print_num(n);
 }
 static int to_num(const char *s) { int n = 0; while (*s >= '0' && *s <= '9') n = n * 10 + (*s++ - '0'); return n; }
 static void copy_max(char *d, const char *s, int max) { int i = 0; while (s[i] && i < max - 1) { d[i] = s[i]; i++; } d[i] = 0; }
 static int length(const char *s) { int n = 0; while (s[n]) n++; return n; }
-static void copy_bytes(void *d, const void *s, unsigned long n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; }
+static void copy_bytes(void *d, const void *s, u64 n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; }
 
 // APP_MEM = memory the app on core 1 is allowed to touch (its "room").
 // Everything else (your files, the disk, the screen) is behind a wall.
+#ifndef APP_MEM                           // (hosted mode has no walls, so no special room)
 #define APP_MEM __attribute__((section(".bss.app")))
+#endif
 
 #define LOAD(x)     __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 #define STORE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELEASE)
@@ -72,10 +81,10 @@ static int mailbox_take(char *out) {
     return 1;
 }
 
+#if !defined(ARCH_DISK) || !defined(ARCH_NET)
 // ================= VIRTIO: QEMU's simple disk and network cards =================
 // Only core 0 (the OS) talks to these. Each card has a "queue": a ring of slots
 // where we leave jobs, and the card leaves back what it finished. (A mailbox again!)
-#define VIRTIO_BASE 0x10001000UL
 #define QNUM 8
 struct vq_desc  { u64 addr; u32 len; u16 flags; u16 next; };
 struct vq {
@@ -87,8 +96,8 @@ struct vq {
 
 #define R(dev, off) (dev)[(off) / 4]
 static volatile u32 *find_card(u32 kind) {             // kind: 1 = network, 2 = disk
-    for (int i = 0; i < 8; i++) {
-        volatile u32 *r = (volatile u32 *)(VIRTIO_BASE + i * 0x1000UL);
+    for (int i = 0; i < VIRTIO_SLOTS; i++) {
+        volatile u32 *r = (volatile u32 *)(VIRTIO_BASE + i * VIRTIO_STRIDE);
         if (r[0] == 0x74726976 && r[1] == 2 && r[2] == kind) return r;
     }
     return 0;
@@ -118,9 +127,16 @@ static void card_give(volatile u32 *d, int q, struct vq *v, u16 first) {
     __sync_synchronize();
     R(d, 0x050) = q;                                    // ring the card's doorbell
 }
+#endif
 
 // ---------- THE DISK ----------
 // The whole file system is saved as ONE block of raw bytes (no layers).
+static int have_disk = 0, have_net = 0;
+#ifdef ARCH_DISK
+// This chip brings its own disk (hosted mode: a normal file called disk.img).
+static int disk_init(void) { return have_disk = arch_disk_open(); }
+static int disk_rw(void *buf, u32 bytes, int write) { return have_disk && arch_disk_rw(buf, bytes, write); }
+#else
 static volatile u32 *vio = 0;                           // the disk card
 static struct vq diskq;
 static struct { u32 type; u32 reserved; u64 sector; } blk_req;
@@ -131,7 +147,7 @@ static int disk_init(void) {
     if (!vio) return 0;
     if (!card_start(vio) || !card_queue(vio, 0, &diskq)) { vio = 0; return 0; }
     R(vio, 0x070) = 1 | 2 | 8 | 4;                      // driver OK, disk is live
-    return 1;
+    return have_disk = 1;
 }
 
 // read or write `bytes` (a multiple of 512) starting at sector 0
@@ -148,14 +164,21 @@ static int disk_rw(void *buf, u32 bytes, int write) {
     R(vio, 0x064) = R(vio, 0x060);
     return blk_status == 0;
 }
+#endif
 
 // ---------- THE NETWORK CARD ----------
+#define FRAME_MAX 1514
+#ifdef ARCH_NET
+// This chip brings its own network (hosted mode: UDP, so it can reach other PCs).
+static int  net_init(void) { return have_net = arch_net_init(); }
+static void net_send(const u8 *frame, u32 len) { if (have_net) arch_net_send(frame, len); }
+static u32  net_receive(u8 *out) { return have_net ? arch_net_receive(out, FRAME_MAX) : 0; }
+#else
 // Sends raw "Ethernet frames" (packets) to the other maddis-os window.
 // No internet layers (no IP, no TCP): just our own tiny format, starting with "MDOS".
 static volatile u32 *net = 0;
 static struct vq rxq, txq;                              // queue 0 = receive, queue 1 = send
 #define NET_HDR 12                                      // virtio puts 12 bytes in front of each packet
-#define FRAME_MAX 1514
 static u8 rxbuf[QNUM][NET_HDR + FRAME_MAX] __attribute__((aligned(16)));
 static u8 txbuf[NET_HDR + FRAME_MAX] __attribute__((aligned(16)));
 
@@ -168,7 +191,7 @@ static int net_init(void) {
         rxq.desc[i] = (struct vq_desc){ (u64)rxbuf[i], NET_HDR + FRAME_MAX, 2, 0 };
         card_give(net, 0, &rxq, i);
     }
-    return 1;
+    return have_net = 1;
 }
 
 static void net_send(const u8 *frame, u32 len) {
@@ -195,18 +218,14 @@ static u32 net_receive(u8 *out) {
     R(net, 0x064) = R(net, 0x060);
     return len;
 }
+#endif
 
 // ---------- SPEED TEST ----------
 #define TEST_COUNT 200000
 #define BIG 1024
-static struct { unsigned long head, tail; unsigned long slot[BIG]; } numbox APP_MEM;  // a mailbox for numbers
-unsigned long os_sum;                    // the OS job: keep a total of the app's numbers
-
-// Old way: one trap into the OS for every single number.
-static void trap_into_os(unsigned long n) {
-    register unsigned long a0 asm("a0") = n;
-    asm volatile("ecall" : "+r"(a0) : : "t0", "t1", "memory");
-}
+static struct { u64 head, tail; u64 slot[BIG]; } numbox APP_MEM;  // a mailbox for numbers
+u64 os_sum;                    // the OS job: keep a total of the app's numbers
+// Old way: one trap into the OS for every single number (trap_into_os is in arch.h).
 
 // ================= THE FILE SYSTEM =================
 // A file = a name + its bytes. Folders go one level deep.
@@ -230,7 +249,7 @@ static u8 disk_buf[FS_BYTES] __attribute__((aligned(512)));
 static int here = 0;                             // the folder you are in right now (0 = "/")
 
 static void fs_save(void) {
-    if (!vio) return;
+    if (!have_disk) return;
     copy_bytes(disk_buf, &fs, sizeof fs);
     disk_rw(disk_buf, FS_BYTES, 1);
 }
@@ -301,9 +320,9 @@ static int app_file(int op, const char *name, const char *data, char *answer) {
 }
 
 // OS side: if the app asked for something, do it and answer.
-static void os_handle_filebox(void) {
+static int os_handle_filebox(void) {
     unsigned t = filebox.req_tail;
-    if (t == LOAD(filebox.req_head)) return;
+    if (t == LOAD(filebox.req_head)) return 0;
     int op = filebox.req[t % 4].op, ok = 0;
     const char *name = filebox.req[t % 4].name;
     unsigned h = filebox.rep_head;
@@ -317,6 +336,7 @@ static void os_handle_filebox(void) {
     filebox.rep[h % 4].ok = ok;
     STORE(filebox.req_tail, t + 1);
     STORE(filebox.rep_head, h + 1);                       // "answer is ready"
+    return 1;
 }
 
 // ---------- jobs the OS can give the app ----------
@@ -330,42 +350,19 @@ volatile int app_job APP_MEM, app_count APP_MEM, app_alive APP_MEM;
 
 // The wall report: the trap handler (start.S) fills these in when the app hits a wall.
 // They live in OS memory, so the app can't fake them.
-volatile unsigned long wall_hits, wall_cause, wall_addr;
+volatile u64 wall_hits, wall_cause, wall_addr;
 
 // ================= CORE 1: BUILD THE WALLS, THEN START THE APP =================
-// RISC-V chips have walls built in, called PMP. We tell the chip:
-//   - the app may READ and RUN the OS code (but not change it)
-//   - the app may READ and WRITE only its own room (APP_MEM)
-//   - everything else: blocked. The chip checks every single memory access.
-// Then we drop core 1 from "machine mode" (all powers) to "user mode" (walled in).
-extern char _start[], rodata_end[], app_start[], app_end[], app_stack_top[];
-void app_main(void);
-void app_core_setup(void) {
-    asm volatile(
-        "csrw pmpaddr0, %0\n"
-        "csrw pmpaddr1, %1\n"
-        "csrw pmpaddr2, %2\n"
-        "csrw pmpaddr3, %3\n"
-        "csrw pmpcfg0,  %4\n"
-        :: "r"((u64)_start >> 2), "r"((u64)rodata_end >> 2),
-           "r"((u64)app_start >> 2), "r"((u64)app_end >> 2),
-           "r"((u64)0x0B000D00));          // entry 1: read+run code, entry 3: read+write app room
-    asm volatile(
-        "li   t0, 0x1800\n"
-        "csrc mstatus, t0\n"              // after mret, go to user mode (no powers)
-        "csrw mepc, %0\n"                 // ...and start at app_main
-        "mv   sp, %1\n"                   // with a stack inside the app's room
-        "mret\n"
-        :: "r"(app_main), "r"(app_stack_top) : "t0");
-    for (;;) {}
-}
+// This is different on every chip, so it lives in arch.h (app_core_setup).
 
 // ================= CORE 1: THE APP =================
 void app_main(void) {
     STORE(app_alive, 1);
+    int spins = 0;
     for (;;) {
         int job = LOAD(app_job);
-        if (job == JOB_NONE) continue;
+        if (job == JOB_NONE) { arch_idle(&spins); continue; }   // nothing to do: rest a little
+        spins = 0;
 
         if (job == JOB_TEXT) {
             for (int i = 1; i <= app_count; i++) {
@@ -396,12 +393,12 @@ void app_main(void) {
             mailbox_send("bad app: I read your files!  (this should never show)");
         }
         else if (job == JOB_TRAPS) {              // OLD WAY
-            for (unsigned long i = 1; i <= TEST_COUNT; i++)
+            for (u64 i = 1; i <= TEST_COUNT; i++)
                 trap_into_os(i);                   // stop, go into the OS, come back
         }
         else if (job == JOB_NUMBOX) {             // NEW WAY
-            unsigned long h = numbox.head;
-            for (unsigned long i = 1; i <= TEST_COUNT; i++) {
+            u64 h = numbox.head;
+            for (u64 i = 1; i <= TEST_COUNT; i++) {
                 while (h - LOAD(numbox.tail) == BIG) {}   // full? wait a moment
                 numbox.slot[h % BIG] = i;                  // drop it in the mailbox
                 h++;
@@ -414,53 +411,53 @@ void app_main(void) {
 }
 
 // ================= CORE 0: THE OS =================
-static void bar(unsigned long v, unsigned long biggest) {
-    unsigned long n = 40 * v / biggest;
+static void bar(u64 v, u64 biggest) {
+    u64 n = 40 * v / biggest;
     if (n < 1) n = 1;
     print("    ");
-    for (unsigned long i = 0; i < n; i++) putc('#');
+    for (u64 i = 0; i < n; i++) putc('#');
     print("\r\n");
 }
 
 static void speedtest(void) {
-    const unsigned long want = (unsigned long)TEST_COUNT * (TEST_COUNT + 1) / 2;
+    const u64 want = (u64)TEST_COUNT * (TEST_COUNT + 1) / 2;
     print("  Same job two ways: the app sends 200000 numbers, the OS adds them up.\r\n");
     print("  running...\r\n");
 
     os_sum = 0;
-    unsigned long t0 = CLOCK;
+    u64 t0 = CLOCK;
     STORE(app_job, JOB_TRAPS);
     while (LOAD(app_job) != JOB_NONE) {}
-    unsigned long old_time = CLOCK - t0;
+    u64 old_time = CLOCK - t0;
     int old_ok = (LOAD(os_sum) == want);
 
-    unsigned long sum = 0, done = 0;
+    u64 sum = 0, done = 0;
     numbox.head = numbox.tail = 0;
     t0 = CLOCK;
     STORE(app_job, JOB_NUMBOX);
     while (done < TEST_COUNT) {
-        unsigned long h = LOAD(numbox.head);
+        u64 h = LOAD(numbox.head);
         while (done < h) { sum += numbox.slot[done % BIG]; done++; }
         STORE(numbox.tail, done);
     }
-    unsigned long new_time = CLOCK - t0;
+    u64 new_time = CLOCK - t0;
     while (LOAD(app_job) != JOB_NONE) {}
     int new_ok = (sum == want);
 
-    unsigned long biggest = old_time > new_time ? old_time : new_time;
+    u64 biggest = old_time > new_time ? old_time : new_time;
     print("\r\n  OLD WAY (app traps into the OS every time)\r\n");
-    print("    time: "); print_num(old_time / 10); print(" microseconds\r\n");
+    print("    time: "); print_num(old_time / TICKS_PER_US); print(" microseconds\r\n");
     print("    trips into the OS: 200000\r\n");
     bar(old_time, biggest);
     print("\r\n  NEW WAY (app uses the mailbox, OS on core 0)\r\n");
-    print("    time: "); print_num(new_time / 10); print(" microseconds\r\n");
+    print("    time: "); print_num(new_time / TICKS_PER_US); print(" microseconds\r\n");
     print("    trips into the OS: 0\r\n");
     bar(new_time, biggest);
     print("\r\n");
     if (!old_ok || !new_ok) print("  warning: a total came out wrong!\r\n");
     else print("  both ways got the right answer.\r\n");
     if (new_time < old_time) {
-        unsigned long x10 = old_time * 10 / new_time;
+        u64 x10 = old_time * 10 / new_time;
         print("  the new way was "); print_num(x10 / 10); putc('.'); print_num(x10 % 10);
         print("x faster.\r\n");
     } else {
@@ -485,7 +482,7 @@ static void bytes(const char *word) {
 static void print_path(void) { print("/"); print(fs.folders[here].name); }
 
 static void file_list(void) {
-    int count = 0; unsigned long total = 0;
+    int count = 0; u64 total = 0;
     if (here == 0) for (int i = 1; i < MAX_FOLDERS; i++) if (fs.folders[i].used) {
         print("  " BLUE); print(fs.folders[i].name); print("/" RESET "   (folder)\r\n");
         count++;
@@ -545,19 +542,23 @@ static void linux_hint(const char *line) {
     print("  type exit, then run it in your Ubuntu window (maddi/~$)\r\n");
 }
 
-extern char _start[], text_end[], data_end[], kernel_end[];
 static void size_report(void) {
-    unsigned long code = text_end - _start, data = data_end - text_end, space = kernel_end - data_end;
-    unsigned long used = 0; int n = 0;
+    u64 code = arch_code_bytes(), data = arch_data_bytes(), space = arch_free_bytes();
+    u64 used = 0; int n = 0;
     for (int i = 0; i < MAX_FILES; i++) if (fs.files[i].used) { used += fs.files[i].size; n++; }
+#ifdef ARCH_HOSTED
+    print("  the maddis program:     " BLUE); print_commas(code); print(" bytes" RESET " (the whole file: OS + what it borrows)\r\n");
+    (void)data; (void)space;
+#else
     print("  code (the OS itself):   "); print_commas(code);  print(" bytes\r\n");
     print("  data (text, settings):  "); print_commas(data);  print(" bytes\r\n");
     print("  ---------------------------------------\r\n");
     print("  maddis-os total:        " BLUE); print_commas(code + data); print(" bytes" RESET "\r\n\r\n");
     print("  empty space in memory:  "); print_commas(space); print(" bytes (for files, mailboxes, disk buffer)\r\n");
+#endif
     print("  your files:             "); print_num(n); print(" files, "); print_commas(used); print(" bytes\r\n");
     print("  disk:                   ");
-    if (vio) { print_commas(FS_BYTES); print(" bytes saved per change\r\n"); }
+    if (have_disk) { print_commas(FS_BYTES); print(" bytes saved per change\r\n"); }
     else print("none (files live in memory only)\r\n");
 }
 
@@ -618,11 +619,11 @@ static void tree(void) {
 #define KIND_FILE 2
 static u8 frame[FRAME_MAX];
 static u8 inbox[FRAME_MAX];
-static unsigned long net_sent = 0, net_got = 0;
+static u64 net_sent = 0, net_got = 0;
 static void prompt(void);
 
 static void net_packet(int kind, const char *name, const char *data) {
-    if (!net) { print("  no network card. start with: make a   (and make b in another window)\r\n"); return; }
+    if (!have_net) { print("  no network. start two windows with: " ARCH_NET_HINT "\r\n"); return; }
     for (int i = 0; i < 6; i++) frame[i] = 0xff;            // to: everyone on the wire
     const u8 me[6] = { 0x52, 0x54, 0x00, 0x4d, 0x44, 0x53 };
     for (int i = 0; i < 6; i++) frame[6 + i] = me[i];
@@ -640,11 +641,12 @@ static void net_packet(int kind, const char *name, const char *data) {
     net_sent++;
 }
 
-static void net_poll(void) {
+static int notify_send(const char *text);
+static int net_poll(void) {
     u32 len = net_receive(inbox);
-    if (len < 19 + NAME_LEN) return;
-    if (inbox[12] != 0x88 || inbox[13] != 0xB5) return;      // not ours: ignore
-    if (inbox[14] != 'M' || inbox[15] != 'D' || inbox[16] != 'O' || inbox[17] != 'S') return;
+    if (len < 19 + NAME_LEN) return len > 0;
+    if (inbox[12] != 0x88 || inbox[13] != 0xB5) return 1;      // not ours: ignore
+    if (inbox[14] != 'M' || inbox[15] != 'D' || inbox[16] != 'O' || inbox[17] != 'S') return 1;
     static char name[NAME_LEN], data[DATA_LEN + 1];
     copy_max(name, (char *)inbox + 19, NAME_LEN);
     u32 n = len - 19 - NAME_LEN;
@@ -655,6 +657,7 @@ static void net_poll(void) {
     print("\r\n");
     if (inbox[18] == KIND_CHAT) {
         print("  " BLUE "[net]" RESET " the other maddis-os says: "); print(data); print("\r\n");
+        notify_send(data);                               // also pop it up on the island
     } else if (inbox[18] == KIND_FILE) {
         struct file *f = file_write_in(0, name, data);
         print("  " BLUE "[net]" RESET " got file "); print(name);
@@ -662,6 +665,7 @@ static void net_poll(void) {
         else print(", but the disk is full\r\n");
     }
     prompt();
+    return 1;
 }
 
 static void send_file(const char *name) {
@@ -669,13 +673,39 @@ static void send_file(const char *name) {
     struct file *f = find_file_in(here, name);
     if (!f) { print("  no file called "); print(name); print("\r\n"); return; }
     net_packet(KIND_FILE, f->name, f->data);
-    if (net) { print("  sent "); print(f->name); print(" ("); print_num(f->size); print(" bytes) to the other maddis-os\r\n"); }
+    if (have_net) { print("  sent "); print(f->name); print(" ("); print_num(f->size); print(" bytes) to the other maddis-os\r\n"); }
 }
 
 static void net_status(void) {
-    if (!net) { print("  network: none. start two windows with: make a   and   make b\r\n"); return; }
-    print("  network: card is live (0 internet layers, raw packets only)\r\n");
+    if (!have_net) { print("  network: none. start two windows with: " ARCH_NET_HINT "\r\n"); return; }
+    print("  network: live (" ARCH_NET_KIND ")\r\n");
     print("  sent "); print_num(net_sent); print(" packets, got "); print_num(net_got); print("\r\n");
+}
+
+// ---------- THE ISLAND: a second cable to the pill on your Windows screen ----------
+// Just plain text, one line per message. arch.h says how the cable works on each chip.
+static int notify_send(const char *text) {
+    if (!island_ready()) return 0;
+    for (const char *p = text; *p; p++) island_putc(*p);
+    island_putc('\n');
+    return 1;
+}
+
+// say hello on the island whenever it (re)connects, so you know maddis-os is up:
+// the logo, then "booted. ready to go!". Lines are separated by 0x1F, so the island
+// knows it's a several-line message and shows it in a typewriter font.
+static int island_was_ready = 0;
+static void island_hello(void) {
+    int now = island_ready();
+    if (now && !island_was_ready) {
+        for (int i = 0; i < LOGO_LINES; i++) {
+            for (const char *p = logo[i]; *p; p++) island_putc(*p);
+            island_putc(0x1F);
+        }
+        for (const char *p = "           booted. ready to go!"; *p; p++) island_putc(*p);
+        island_putc('\n');
+    }
+    island_was_ready = now;
 }
 
 static void command(char *line) {
@@ -712,6 +742,7 @@ static void command(char *line) {
         print("  cores         show what each core is doing\r\n");
         print("  run 20        core 1 sends 20 messages through the mailbox\r\n");
         print("  speedtest     old trap way vs new mailbox way\r\n");
+        print("  notify hi     show hi on the island (the pill on your Windows screen)\r\n");
         print("  exit          turn off maddis-os (files stay on the disk)\r\n");
     }
     else if (same(line, "clear"))     print("\033[2J\033[H");
@@ -726,24 +757,33 @@ static void command(char *line) {
     else if (same(line, "tree"))      tree();
     else if (same(line, "pwd"))       { print("  "); print_path(); print("\r\n"); }
     else if (same(line, "size"))      size_report();
-    else if (same(line, "badapp"))    { print("  OS: starting a bad app on core 1...\r\n"); STORE(app_job, JOB_BAD); }
+    else if (same(line, "badapp")) {
+        if (!ARCH_WALLS) print("  hosted mode has no walls, so the bad app would win.\r\n  try it on the real OS: start-maddis-vm.bat\r\n");
+        else { print("  OS: starting a bad app on core 1...\r\n"); STORE(app_job, JOB_BAD); }
+    }
     else if (starts(line, "sendfile")) send_file(line[8] ? line + 9 : "");
     else if (starts(line, "send"))    {
         if (!line[4]) print("  type: send hello there\r\n");
-        else { net_packet(KIND_CHAT, "", line + 5); if (net) print("  sent.\r\n"); }
+        else { net_packet(KIND_CHAT, "", line + 5); if (have_net) print("  sent.\r\n"); }
     }
     else if (same(line, "net"))       net_status();
+    else if (starts(line, "notify")) {
+        if (!line[6]) print("  type: notify hellow meow\r\n");
+        else if (notify_send(line + 7)) print("  sent to the island.\r\n");
+        else print("  no island cable plugged in. start with: make run-x86  or  C:\\maddis\\start-maddis.bat\r\n");
+    }
     else if (same(line, "appfiles"))  { print("  OS: asking core 1 to use files through the mailbox...\r\n"); STORE(app_job, JOB_FILES); }
     else if (starts(line, "git") || starts(line, "make") || starts(line, "sudo") || starts(line, "apt"))
                                       linux_hint(line);
     else if (same(line, "whoami"))    print("  user\r\n");
-    else if (same(line, "uname"))     print("  maddis-os (not Linux, built from scratch)\r\n");
+    else if (same(line, "uname"))     print("  maddis-os " ARCH_NAME " (built from scratch, no Linux code inside)\r\n");
     else if (same(line, "hello"))     print("  hello from your own OS!\r\n");
     else if (same(line, "speedtest")) speedtest();
     else if (same(line, "cores")) {
         print("  core 0: OS   - running, you're talking to it\r\n");
-        print(LOAD(app_alive) ? "  core 1: app  - running in user mode, walled in by the chip\r\n"
-                              : "  core 1: app  - not started\r\n");
+        print(!LOAD(app_alive) ? "  core 1: app  - not started\r\n"
+              : ARCH_WALLS     ? "  core 1: app  - running in user mode, walled in by the chip\r\n"
+                               : "  core 1: app  - running on its own thread (hosted: no walls)\r\n");
     }
     else if (starts(line, "run")) {
         int n = line[3] ? to_num(line + 4) : 5;
@@ -762,7 +802,7 @@ static void print_hex(u64 v) {
     for (int i = 60; i >= 0; i -= 4) putc("0123456789abcdef"[(v >> i) & 15]);
 }
 
-static unsigned long walls_seen = 0;
+static u64 walls_seen = 0;
 static void prompt(void);
 static void check_walls(void) {
     if (wall_hits == walls_seen) return;
@@ -786,12 +826,13 @@ static void prompt(void) {
 static int ctrl_c = 0;   // how many times Ctrl+C was pressed in a row
 
 static void power_off(void) {
-    print(vio ? "  bye! (your files are saved)\r\n" : "  bye! (no disk, so files are gone)\r\n");
-    POWER = 0x5555;
+    print(have_disk ? "  bye! (your files are saved)\r\n" : "  bye! (no disk, so files are gone)\r\n");
+    arch_power_off();
     for (;;) {}
 }
 
 void kmain(void) {
+    arch_boot();                                         // chip setup (x86: wake up core 1)
     int disk_ok = disk_init();
     int net_ok = net_init();
     int loaded = disk_ok && fs_load();
@@ -803,37 +844,47 @@ void kmain(void) {
 
     print("\033[2J\033[H" BLUE);
     print("\r\n");
-    print("   __  __           _     _ _                     \r\n");
-    print("  |  \\/  | __ _  __| | __| (_)___        ___  ___ \r\n");
-    print("  | |\\/| |/ _` |/ _` |/ _` | / __|_____ / _ \\/ __|\r\n");
-    print("  | |  | | (_| | (_| | (_| | \\__ \\_____| (_) \\__ \\\r\n");
-    print("  |_|  |_|\\__,_|\\__,_|\\__,_|_|___/      \\___/|___/\r\n");
+    for (int i = 0; i < LOGO_LINES; i++) { print("  "); print(logo[i]); print("\r\n"); }
     print(RESET "\r\n");
-    print("  core 0 = OS, core 1 = app. Built from scratch, no Linux inside.\r\n");
-    print("  size: " BLUE); print_commas((unsigned long)(data_end - _start)); print(" bytes" RESET " (");
-    print_commas((unsigned long)(text_end - _start)); print(" code + ");
-    print_commas((unsigned long)(data_end - text_end)); print(" data). type size for more.\r\n");
+    print("  " ARCH_CORES_LINE "\r\n");
+#ifdef ARCH_HOSTED
+    print("  size: " BLUE); print_commas(arch_code_bytes()); print(" bytes" RESET " (the whole program). type size for more.\r\n");
+#else
+    print("  size: " BLUE); print_commas(arch_code_bytes() + arch_data_bytes()); print(" bytes" RESET " (");
+    print_commas(arch_code_bytes()); print(" code + ");
+    print_commas(arch_data_bytes()); print(" data). type size for more.\r\n");
+#endif
     if (loaded)       print("  disk: found your saved files.\r\n");
     else if (disk_ok) print("  disk: new disk, ready. files will be saved.\r\n");
     else              print("  disk: none. files live in memory only.\r\n");
-    print(net_ok ? "  net:  card found. try: send hello\r\n" : "");
-    print("  walls: on. the app on core 1 can only touch its own room.\r\n");
+    print(net_ok ? "  net:  ready. try: send hello\r\n" : "");
+    print(ARCH_WALLS ? "  walls: on. the app on core 1 can only touch its own room.\r\n"
+                     : "  walls: off (hosted mode). the real OS has them: start-maddis-vm.bat\r\n");
     print("  Type help to see commands. Press Ctrl+C twice to leave.\r\n\r\n");
     prompt();
 
     char line[128], msg[64];
     int n = 0;
     char last = 0;
-    for (;;) {                                           // the OS never sleeps
+    int spins = 0;
+    for (;;) {                                           // the OS never stops checking
+        int busy = 0;
         check_walls();                                   // 0) did the app hit a wall?
-        net_poll();                                      //    anything from the other maddis-os?
-        os_handle_filebox();                             // 1) did the app ask for a file?
+        island_hello();                                  //    did the island just connect? say hi
+        busy |= net_poll();                              //    anything from the other maddis-os?
+        busy |= os_handle_filebox();                     // 1) did the app ask for a file?
         if (mailbox_take(msg)) {                         // 2) any text from the app?
+            busy = 1;
             print("  [mailbox] "); print(msg); print("\r\n");
             if (same(msg, "done!")) prompt();
         }
+        if (!busy && !key_ready()) {                     // nothing happened: on a real OS keep spinning,
+            arch_idle(&spins);                           // on a laptop or phone rest a moment (saves battery)
+            continue;
+        }
+        spins = 0;
         if (key_ready()) {                               // 3) did you press a key?
-            char c = UART_DATA;
+            char c = get_key();
             if (c == 3) {                                // Ctrl+C
                 if (ctrl_c) { print("\r\n"); power_off(); }
                 ctrl_c = 1;

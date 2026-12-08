@@ -82,10 +82,15 @@ How we know there's no Linux inside:
 
 | File | What it does |
 |---|---|
-| `start.S` | The very first code that runs. Sends core 0 to the OS and core 1 to the app. Also holds the "old way" trap handler. |
-| `kernel.c` | The whole OS: screen, keyboard, disk driver, mailboxes, file system, commands, speed test. |
-| `kernel.ld` | Tells the builder where in memory the OS goes (address `0x80000000`). |
-| `Makefile` | The build recipe. `make` builds, `make run` starts it. |
+| `kernel.c` | The whole OS: disk driver, network, mailboxes, file system, commands, speed test. **The same on every chip.** |
+| `arch/riscv/` | The RISC-V parts: `start.S` (first code), `arch.h` (screen, clock, walls), `kernel.ld` (memory layout). |
+| `arch/x86/` | The x86_64 parts: same three files. Also switches the chip into 64-bit mode and wakes up core 1. |
+| `arch/host/` | Hosted mode: maddis-os as a normal program. `host.c` is everything it borrows from Windows, Linux or Mac. |
+| `island/island.c` | The pill at the top of your Windows screen. |
+| `windows/` | One-click launchers for Windows. |
+| `Makefile` | The build recipe. `make run` starts RISC-V, `make run-x86` starts x86. |
+
+Only the `arch/` folder changes per chip. To add a new chip, add a new folder.
 
 ---
 
@@ -195,6 +200,35 @@ make run
 
 Erase all your files: `make wipe`
 
+---
+
+## x86_64 version (your PC's own chip)
+
+Same OS, same commands, same `disk.img`. Install once:
+
+```
+sudo apt install -y qemu-system-x86
+```
+
+Start it:
+
+```
+make run-x86
+```
+
+It prints `speed: -accel kvm` if your real CPU runs maddis-os directly (full speed),
+or `speed: -accel tcg` if it's emulated (still works, just slower).
+
+| | RISC-V | x86_64 |
+|---|---|---|
+| Wakes up in | 64-bit mode, both cores at once | old 32-bit mode, only core 0 |
+| Walls | PMP (byte ranges) | page tables + rings (4 KB pages) |
+| Old-way trap | `ecall` | `int 0x80` |
+| Screen + keyboard | UART chip at a memory address | serial port (COM1) |
+| Disk + network | virtio | **same virtio code** |
+
+Two x86 windows: `make a-x86` in one, `make b-x86` in another.
+
 Leave with **Ctrl+C twice**.
 
 ---
@@ -211,3 +245,93 @@ Leave with **Ctrl+C twice**.
 - **Bigger disk:** more and bigger files.
 - **AMD version:** boot from a USB stick on a real PC.
 - **More apps on more cores**, each with its own mailbox.
+
+---
+
+## The island (a pill at the top of your Windows screen)
+
+`island/island.c` is a small Windows program (about 20 KB). It floats at the top of your screen
+and shows messages from maddis-os. The dot is green when it's connected, grey when it's waiting.
+
+```
+maddis-os  --COM2 (second serial port)-->  localhost:4444  -->  island.exe
+```
+
+Install the Windows compiler once (in Ubuntu):
+
+```
+sudo apt install -y gcc-mingw-w64-x86-64
+```
+
+Build everything and copy it to `C:\maddis`:
+
+```
+make windows
+```
+
+Then in PowerShell:
+
+```
+C:\maddis\start-maddis.bat
+```
+
+In maddis-os, type `notify hello there` and watch the pill.
+Messages from the other maddis-os window (`send hi`) pop up there too.
+
+---
+
+## Hosted mode: maddis-os as a normal program
+
+Same `kernel.c`, same commands, same `disk.img`. No QEMU, starts instantly, runs on your real cores.
+
+| | Real OS (`make run-x86`, `start-maddis-vm.bat`) | Hosted (`maddis`, `maddis.exe`) |
+|---|---|---|
+| Runs on | QEMU (WHPX / KVM) | Windows, Linux, Mac, any terminal |
+| Core 0 / core 1 | real cores, owned by maddis-os | 2 threads on real cores |
+| Walls | on (the chip enforces them) | off |
+| Network | raw packets, this PC only | UDP: can reach another PC |
+| Idle | spins (it owns the core) | naps when quiet (laptops, phones) |
+| Speedtest compares the mailbox to | a trap into maddis-os | a trip into Windows / Linux / Mac |
+
+The rules it follows:
+
+- **Jonathan Blow:** no layers, no libraries. Hosted mode only borrows what every OS already has:
+  a terminal, threads, a clock, one file, a socket. On Windows that's 4 built-in system files, nothing to install.
+- **Terry Davis:** one person can read it all. Everything borrowed lives in one file, `arch/host/host.c`.
+- **Hans Reiser's file system idea:** small files should be cheap. A file is still just a name + its bytes,
+  saved as one raw block.
+
+### Build and run
+
+Ubuntu / Linux:
+
+```
+make host
+./maddis
+```
+
+Windows (build from Ubuntu, then run in PowerShell):
+
+```
+make windows
+C:\maddis\start-maddis.bat
+```
+
+Mac (Terminal, with Xcode's command line tools):
+
+```
+cc -O2 -fno-builtin -Iarch/host kernel.c arch/host/host.c -o maddis
+./maddis
+```
+
+### Chat between two windows
+
+```
+./maddis a          (window A, start first)
+./maddis b          (window B, keeps its own disk-b.img)
+```
+
+Then `send hello` in either one. To chat with another PC, give its address: `./maddis a 192.168.1.20`
+(window B on that PC runs `./maddis b <your address>`). Over the real internet, the routers in between
+must let UDP ports 4321 and 4322 through.
+
