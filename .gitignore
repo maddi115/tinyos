@@ -5,3 +5,5 @@ maddis
 maddis.exe
 disk-b.img
 island/island.exe
+island/perf/reports/*.txt
+!island/perf/reports/sample-report.txt

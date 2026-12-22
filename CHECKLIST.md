@@ -43,9 +43,9 @@ program look dead. Now:
 
 ## What I checked here
 
-- **Builds clean** with `-Wall -Wextra` and as strict `-std=c17`; `island.exe` is 93,696 bytes, and
+- **Builds clean** with `-Wall -Wextra` and as strict `-std=c17`; `island.exe` is 94,208 bytes, and
   it builds clean from a clean extract of this zip.
-- **421 checks pass** - the new ones cover the drag gesture (a click stays a click, 4 px is not a
+- **422 checks pass** - the new ones cover the drag gesture (a click stays a click, 4 px is not a
   drag, 5 px is), the payload (one file, never the selection), the hotspot's exact geometry, the
   3-second idle before the island dims, and the rule that a drag, a menu or a message keeps it lit.
 - The new rules are compiled **as the real files** (`gesture.c` is a translation unit of the test, not

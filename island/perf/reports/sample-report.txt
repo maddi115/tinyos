@@ -1,0 +1,11 @@
+=== island perf report ===
+label              : sample (an example, not a measurement of your machine)
+when               : 2026-12-22 19:40:12
+machine            : 8 vCPU, load 0.42 0.38 0.31, mem avail 9.1 GB
+island.exe         : pid 8640, cpu 4.9% of one core (5 s sample)
+                     rss 14.2 MB, threads 3, handles 88
+system cpu         : 11.3% busy during the sample
+timer jitter       : 17 ms p50 / 19 ms p95 / 41 ms max (60 samples)
+frame stats        :
+                 (none yet - the v3 HUD lands in Stage A)
+=== end ===

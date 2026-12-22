@@ -247,7 +247,37 @@ Each of these cost a version. They are all still true.
 
 ---
 
-## 10. The plans
+## 10. The performance work (v3)
+
+**`island/perf/`** is where v3 lives: the clock, the damage tracking, the dirty-rect upload,
+the cached text, the cheap pixels, the HUD - plus the tools:
+
+- **`island/perf/track.sh`** - the performance tracker. Run it in WSL:
+  `cd ~/tinyos/island/perf && ./track.sh` prints one plain block between
+  `=== island perf report ===` and `=== end ===` that the user copies back.
+  `--save` writes it into `island/perf/reports/`, `--baseline` measures with and
+  without the island (what does it cost my machine?), `--compare a.txt b.txt` diffs
+  two reports. It uses `tasklist.exe` by absolute path (never by PATH) and PowerShell
+  only for the thread/handle count.
+- **`island/perf/bench.c`** - the pixel pass from `draw.c` on its own, so our own
+  drawing cost can be measured without Windows (this is where 4.25 ms/frame came from).
+
+The rules for that folder: plain C, **no new runtime dependency** (SDL2/FreeType for
+mingw are not in the Ubuntu repos, so `make island` would stop being one command),
+nothing may change how the island looks, and every new rule gets a harness check that
+fails the build if the rule is gone.
+
+**The plan is `PLAN-v3.md`** (repo root). It has the measured diagnosis (a fake clock,
+a 4.35 MB per-pixel-alpha upload every frame, all the text re-rendered every frame, a
+sqrtf per pixel, and a pulse that never lets the island idle), the targets (P1-P10),
+the four stages (A = v3.0 Windows performance, B = the portable core, C = macOS,
+D = Linux/X11) and the checklists. The user's three answers that shaped it: *best and
+performant and cross platform for Apple and Linux too*, *freeze the pulse while dimmed*,
+and the symptom is *the whole machine lags*.
+
+---
+
+## 11. The plans
 
 The working copy keeps the plan for every version: `PLAN-v1.md`, `PLAN-v1.1.md`,
 `PLAN-v2.1.md`, `PLAN-v2.2.md`, `PLAN-v2.2-split.md`, `PLAN-v2.3.md`. `PLAN-v2.3.md` is the
