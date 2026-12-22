@@ -23,7 +23,7 @@ the code.
 
 | file | what it is |
 |---|---|
-| `track.sh` | **the performance tracker** (v1.4). Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me - or a **live view** that refreshes every 3 seconds and never goes quiet. |
+| `track.sh` | **the performance tracker** (v1.5). Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me - or a **live view** that refreshes every 3 seconds and never goes quiet. |
 | `bench.c` | the pixel pass from `draw.c`, on its own, so the cost of our own drawing can be measured without Windows. This is where "4.25 ms per frame with the panel open" came from. |
 | `reports/` | the measurements you save (`./track.sh --save`). Every v3 change gets a "before" and an "after" report here. |
 
@@ -112,6 +112,24 @@ Two honest details: the Windows CPU load needs PowerShell, and PowerShell from W
 is slow, so it is refreshed every third tick and the age of the number is shown.
 And the live view measures the island's CPU over the time since the previous tick,
 so the first tick shows \`?\` (there is no previous tick to compare against).
+
+### v1.5 - nothing touches C: before the terminal shows something
+
+The second live run was also silent for minutes. The cause was **not** the panel
+drawing any more - it was that the script's first act was to look for
+`tasklist.exe` under `/mnt/c`, and **if that path stalls** (Windows asleep, the
+disk in standby, a wedged interop) the script never prints a line at all. There is
+no output to see and nothing to press Ctrl-C against.
+
+So now:
+
+- the very first line the script prints is **`island perf tracker - starting at ...`**,
+  before any file is touched;
+- every look at `C:` goes through `timeout -k 1 2` (a stat that hangs is killed);
+- if the tools cannot be found, the tracker **says so** and keeps going - Windows
+  usually wakes up;
+- the live view **scrolls by default** (one block per tick, so it lands in the
+  scrollback and in a paste); `--redraw` keeps the in-place version.
 
 ### v1.4 - five minutes of silence, and what caused it
 

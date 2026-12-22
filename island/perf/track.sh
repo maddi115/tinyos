@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# island/perf/track.sh - the island's performance tracker (v1.4).
+# island/perf/track.sh - the island's performance tracker (v1.5).
 #
 # Run it in WSL (Ubuntu). It measures island.exe running on Windows from the
 # outside and prints one plain block you can copy straight back.
 #
 #   ./track.sh                    measure now
-#   ./track.sh --live             LIVE view, refreshing every 3 seconds (Ctrl-C to stop)
-#   ./track.sh --live 1           LIVE view, refreshing every 1 second
+#   ./track.sh --live             LIVE view, one block every 3 seconds (Ctrl-C to stop)
+#   ./track.sh --live 1           LIVE view, every 1 second
+#   ./track.sh --live --redraw    LIVE view, redrawn in place instead of scrolling
 #   ./track.sh --live --ps        LIVE view, and also ask PowerShell for the
 #                                 Windows machine's CPU load (slow from WSL)
 #   ./track.sh --label before     label the report
@@ -17,10 +18,13 @@
 #   ./track.sh --compare a.txt b.txt   compare two saved reports
 #   ./track.sh --selftest         print the Windows commands it would run
 #
-# v1.4 rule: the live view must NEVER go quiet. It draws the panel BEFORE it
-# talks to Windows, and every Windows call is killed after a few seconds.
+# v1.5 rule: NOTHING touches C: before the terminal has shown something.
+# If the Windows drive is slow or asleep, the tracker says so instead of hanging.
 
 set -u
+
+# 1) the very first thing: a line on the screen, before any file is touched
+echo "island perf tracker - starting at $(date '+%Y-%m-%d %H:%M:%S')"
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPORT_DIR="$SELF_DIR/reports"
@@ -32,6 +36,7 @@ BASELINE=0
 LIVE=0
 PERIOD=3
 USE_PS=0
+REDRAW=0
 COMPARE_A=""
 COMPARE_B=""
 SELFTEST=0
@@ -45,10 +50,11 @@ while [ $# -gt 0 ]; do
     --baseline) BASELINE=1; shift ;;
     --live) LIVE=1; PERIOD="${2:-3}"; shift 2 ;;
     --ps) USE_PS=1; shift ;;
+    --redraw) REDRAW=1; shift ;;
     --compare) COMPARE_A="$1"; COMPARE_B="${2:-}"; shift 2 ;;
     --selftest) SELFTEST=1; shift ;;
     --no-powershell) NOPOWERSHELL=1; shift ;;
-    --help|-h) sed -n '2,27p' "$0" | sed 's/^# //'; exit 0 ;;
+    --help|-h) sed -n '2,30p' "$0" | sed 's/^# //'; exit 0 ;;
     *) echo "unknown option: $1 (try --help)"; exit 2 ;;
   esac
 done
@@ -56,10 +62,21 @@ done
 ESC="$(printf '\033')"
 SPARK=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
 
+# ---------- every look at C: goes through a timeout ----------
+# If /mnt/c is slow (Windows asleep, the disk in standby, a wedged interop),
+# a plain stat can hang for minutes. Every one of them is bounded.
+win_exists() {
+  timeout -k 1 2 bash -c "[ -e '$1' ]" >/dev/null 2>&1
+}
+
 # ---------- where are the Windows tools? (never rely on them being on PATH) ----------
 find_win() {
   for p in "$@"; do
-    [ -x "$p" ] && { echo "$p"; return 0; }
+    if win_exists "$p"; then
+      if timeout -k 1 2 bash -c "[ -x '$p' ]" >/dev/null 2>&1; then
+        echo "$p"; return 0
+      fi
+    fi
   done
   return 1
 }
@@ -68,14 +85,16 @@ TASKKILL="$(find_win /mnt/c/Windows/System32/taskkill.exe /mnt/c/Windows/SysWOW6
 POWERSHELL="$(find_win /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe /mnt/c/Windows/System32/powershell.exe)"
 [ "$NOPOWERSHELL" = "1" ] && POWERSHELL=""
 
-# Every call into Windows is killed hard if it hangs (WSL interop can wedge).
-# -k 2 means: SIGTERM after the time, SIGKILL 2 s later.
+if [ -z "$TASKLIST" ]; then
+  echo "WARNING: /mnt/c/Windows/System32/tasklist.exe is not answering."
+  echo "         The C: drive may be asleep or the WSL interop is wedged."
+  echo "         The tracker keeps trying - Windows usually wakes up."
+fi
+
+# Every call into Windows is killed hard if it hangs.
 TO_TIMEOUT=3
 PS_TIMEOUT=8
-WIN_STUCK=0
 
-# The PowerShell commands. They are in SINGLE quotes on purpose: bash must not
-# touch the $ inside them. (v1.0 got this wrong and printed "p: unbound variable".)
 PS_ISLAND='$p=Get-Process -Name island -ErrorAction SilentlyContinue|Select-Object -First 1; if($p){Write-Output ($p.Threads.Count.ToString()+"|"+$p.Handles.ToString()+"|"+[int]($p.WorkingSet64/1024)+"|"+$env:NUMBER_OF_PROCESSORS)}'
 PS_LOAD='$c=Get-CimInstance Win32_Processor|Measure-Object -Property LoadPercentage -Average; Write-Output ([math]::Round($c.Average,1))'
 
@@ -93,7 +112,6 @@ system_cpu_snapshot() {
   awk '/^cpu /{t=0;i=0; for(n=2;n<=NF;n++){t+=$n; if(n==4||n==5) i+=$n} print t, i}' /proc/stat
 }
 
-# the WSL virtual machine's own CPU - free, no Windows call
 wsl_cpu_between() {
   local a="$1" b t1 i1 t2 i2 dt di
   b="$(system_cpu_snapshot)"
@@ -103,8 +121,12 @@ wsl_cpu_between() {
   awk -v dt="$dt" -v di="$di" 'BEGIN{p=(dt-di)*100.0/dt; printf "%.1f", p}'
 }
 
-# the Windows machine's own CPU load (needs PowerShell - slow from WSL, so it is
-# opt-in in the live view and always has a timeout)
+wsl_cpu_pct() {
+  local a b
+  a="$(system_cpu_snapshot)"; sleep "$1"; b="$(system_cpu_snapshot)"
+  wsl_cpu_between "$a"
+}
+
 win_cpu_pct() {
   [ -n "$POWERSHELL" ] || return 1
   local n=3 s=0 v i
@@ -129,7 +151,6 @@ island_cpu_s() {
 }
 island_raw()   { island_row; }
 
-# one PowerShell call for threads | handles | rss KB | windows cores
 island_ps() {
   [ -n "$POWERSHELL" ] || return 1
   timeout -k 2 "$PS_TIMEOUT" "$POWERSHELL" -NoProfile -Command "$PS_ISLAND" 2>/dev/null \
@@ -168,7 +189,7 @@ machine_line() {
   ncpu="$(nproc 2>/dev/null || echo '?')"
   mem="$(awk '/MemAvailable/{printf "%.1f GB", $2/1048576}' /proc/meminfo 2>/dev/null)"
   wincpu="${WIN_CORES:-?}"
-  echo "$ncpu vCPU (wsl), windows cores $wincpu, load $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null), mem avail $mem"
+  echo "$ncpu vCPU (wsl), win cores $wincpu, load $(cut -d' ' -f1 /proc/loadavg 2>/dev/null), mem $mem"
 }
 
 measure() {
@@ -195,16 +216,20 @@ measure() {
   WINLAT="$(win_latency)"
 }
 
-wsl_cpu_pct() {
-  local a b
-  a="$(system_cpu_snapshot)"; sleep "$1"; b="$(system_cpu_snapshot)"
-  wsl_cpu_between "$a"
+# the frame stats as one short line (for the live panel)
+frame_stats_one() {
+  local f="/mnt/c/maddis/island-perf.txt"
+  if win_exists "$f"; then
+    timeout -k 1 2 tail -1 "$f" 2>/dev/null
+  else
+    echo "(none yet - the v3 HUD lands in Stage A)"
+  fi
 }
 
 frame_stats() {
   local f="/mnt/c/maddis/island-perf.txt"
-  if [ -f "$f" ]; then
-    tail -4 "$f" | sed 's/^/                 /'
+  if win_exists "$f"; then
+    timeout -k 1 2 tail -4 "$f" 2>/dev/null | sed 's/^/                 /'
   else
     echo "                 (none yet - the v3 HUD lands in Stage A)"
   fi
@@ -222,7 +247,7 @@ print_report() {
     echo "island.exe         : pid $ISL_PID, cpu $ISL_CPU% of one core ($SAMPLE s sample)"
     echo "                     rss $(awk -v k="${ISL_RSS:-0}" 'BEGIN{printf "%.1f MB", k/1024}'), threads $th, handles $hs"
   else
-    echo "island.exe         : not running (no Windows island found from here)"
+    echo "island.exe         : not running (or Windows is not answering)"
   fi
   echo "windows cpu load   : ${WIN_CPU:-?}% (the whole Windows machine)"
   echo "wsl vm cpu         : ${WSL_CPU:-?}% (the Linux VM only - not your machine)"
@@ -273,53 +298,53 @@ sparkline() {
   echo "$out"
 }
 
-live_draw() {
+live_panel() {
   local pid rss cpu win th hs cores hist
   pid="$ISL_PID"; rss="$ISL_RSS"; cpu="$ISL_CPU"; win="$WIN_CPU"
   th="${ISL_TH:-}"; hs="${ISL_HS:-}"; cores="${WIN_CORES:-?}"
   [ -z "$th" ] && th="?"; [ -z "$hs" ] && hs="?"
   [ -z "$cpu" ] && cpu="?"
   hist="$(sparkline)"
-  printf "$ESC[H$ESC[J"
-  echo "=== island perf (LIVE, every ${PERIOD}s) ==="
-  echo "tick $LIVE_TICK            $(now_readable)   elapsed $(elapsed_str $(( ($(ms_now) - LIVE_START) / 1000 )))"
+  echo "tick $LIVE_TICK  $(now_readable)  elapsed $(elapsed_str $(( ($(ms_now) - LIVE_START) / 1000 )))"
   if [ -n "$pid" ]; then
-    echo "island.exe         : pid $pid, cpu $cpu% of one core, rss $(awk -v k="${rss:-0}" 'BEGIN{printf "%.1f MB", k/1024}'), threads $th, handles $hs"
-    [ "$WIN_STUCK" = "1" ] && echo "                     (Windows did not answer this tick - the numbers above are the last ones we got)"
+    echo "island    pid $pid  cpu $cpu%/core  rss $(awk -v k="${rss:-0}" 'BEGIN{printf "%.1f MB", k/1024}')  threads $th  handles $hs"
+    [ "$WIN_STUCK" = "1" ] && echo "          (Windows did not answer - these are the last numbers we got)"
   else
-    echo "island.exe         : not running (or Windows is not answering)"
+    echo "island    not running (or Windows is not answering)"
   fi
   if [ "$USE_PS" = "1" ]; then
-    echo "windows cpu load   : ${win:-?}% (the whole Windows machine, ${WIN_CPU_AGE:-?} s old)"
+    echo "win cpu   ${win:-?}% of the machine  (${WIN_CPU_AGE:-?} s old)"
   else
-    echo "windows cpu load   : (add --ps to measure it - PowerShell is slow from WSL)"
+    echo "win cpu   (add --ps to measure it - PowerShell is slow from WSL)"
   fi
-  echo "windows cores      : $cores"
-  echo "island cpu history : $hist   (last ticks, 0-100% of one core)"
-  echo "windows call time  : $(echo "$WINLAT" | awk '{printf "%s ms p50 / %s ms p95 / %s ms max", $1,$2,$3}')"
-  echo "wsl vm cpu         : ${WSL_CPU:-?}% (the Linux VM only - not your machine)"
-  echo "wsl timer jitter   : $(echo "$JIT" | awk '{printf "%s ms p50 / %s ms p95 / %s ms max", $1,$2,$3}')"
-  echo "frame stats        :"
-  frame_stats
-  echo ""
-  echo "Ctrl-C to stop. The final block is printed when you stop - copy that one."
+  echo "cores     $cores"
+  echo "history   $hist   (0-100% of one core)"
+  echo "win call  $(echo "$WINLAT" | awk '{printf "%s / %s / %s ms  p50/p95/max", $1,$2,$3}')"
+  echo "wsl vm    ${WSL_CPU:-?}%  (the Linux VM only)"
+  echo "jitter    $(echo "$JIT" | awk '{printf "%s / %s / %s ms  p50/p95/max", $1,$2,$3}')"
+  echo "frames    $(frame_stats_one)"
 }
 
 live_mode() {
-  local prev_cpu="" prev_t="" t0 t1 c0 c1 dt cpu snap
-  # every number starts empty, so "set -u" never bites us on the first tick
+  local prev_cpu="" prev_t="" t0 t1 c0 dt cpu snap
   WIN_CPU=""; WIN_CPU_AT=0; ISL_PID=""; ISL_RSS=""; ISL_TH=""; ISL_HS=""
   WIN_CORES=""; ISL_CPU="?"; JIT="0 0 0 0"; WINLAT="0 0 0 0"; WSL_CPU="?"
   WIN_STUCK=0; ROW=""
   LIVE_START="$(ms_now)"
   trap live_finish INT TERM
-  printf "$ESC[?25l"   # hide the cursor while the live view is up
+  echo "live view: one block every ${PERIOD}s. Ctrl-C to stop."
+  [ "$REDRAW" = "1" ] && printf "$ESC[?25l"
   while [ "$LIVE_STOP" -eq 0 ]; do
     t0="$(ms_now)"
     LIVE_TICK=$((LIVE_TICK+1))
     snap="$(system_cpu_snapshot)"
-    live_draw                      # the panel is on the screen BEFORE we talk to Windows
-    # 1) the cheap numbers: ONE tasklist call per tick, killed if it hangs
+    if [ "$REDRAW" = "1" ]; then
+      printf "$ESC[H$ESC[J"
+      live_panel
+    else
+      echo "--- tick $LIVE_TICK  ($(now_readable)) ---"
+      live_panel
+    fi
     ROW="$(island_row)"
     if [ -n "$ROW" ]; then
       WIN_STUCK=0
@@ -347,7 +372,6 @@ live_mode() {
     JIT="$(jitter 20)"
     WINLAT="$(win_latency 2)"
     WSL_CPU="$(wsl_cpu_between "$snap")"
-    # 2) the slow numbers only if they were asked for
     if [ "$USE_PS" = "1" ]; then
       PS_LINE="$(island_ps || true)"
       ISL_TH="${PS_LINE%%|*}"
@@ -360,13 +384,12 @@ live_mode() {
       fi
       WIN_CPU_AGE=$(( ($(ms_now) - ${WIN_CPU_AT:-0}) / 1000 ))
     fi
-    # sleep out the rest of the tick, so the cadence stays honest
     t1="$(ms_now)"
     dt=$(( (PERIOD*1000) - (t1-t0) ))
     [ "$dt" -gt 0 ] && sleep "$(awk -v d="$dt" 'BEGIN{printf "%.2f", d/1000}')"
   done
   trap - INT TERM
-  printf "$ESC[?25h"
+  [ "$REDRAW" = "1" ] && printf "$ESC[?25h"
   echo ""
   print_report "live ($LIVE_TICK ticks)" "live run: $LIVE_TICK ticks, ${PERIOD}s apart"
   if [ "$SAVE" -eq 1 ]; then
@@ -375,7 +398,7 @@ live_mode() {
     echo "saved: $REPORT_DIR/live-$(now_stamp).txt"
   fi
   echo ""
-  echo "COPY THE BLOCK ABOVE (between === island perf report === and === end ===) AND PASTE IT BACK."
+  echo "COPY the block above (between the === lines) and paste it back."
 }
 
 if [ "$SELFTEST" = "1" ]; then
@@ -425,4 +448,4 @@ else
 fi
 
 echo ""
-echo "COPY THE BLOCK ABOVE (between === island perf report === and === end ===) AND PASTE IT BACK."
+echo "COPY the block above (between the === lines) and paste it back."
