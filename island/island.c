@@ -1,11 +1,17 @@
-// island.c - a floating black pill at the top of your screen.
+// island - a floating black pill at the top of your screen.
 // It starts small (just your picture), grows to show whatever maddis-os sends it,
 // then shrinks back by itself after a few seconds (click it to see the last message again).
 // A message can have several lines (maddis-os puts a 0x1F between them): those are shown
 // in a typewriter font, so ASCII art like the maddis-os logo looks right.
+// Point at the pill and it opens a panel with your newest files from Downloads,
+// Screenshots and your home folder: click one to open it, or drop files on a section
+// to copy them into that folder. Rest on a file and a 300 x 300 card shows a preview
+// (pictures, videos, .txt files). The look follows shadcn/ui's dark theme.
 // No window frame, no taskbar button. Always on top.
 //
-//   left-click   = show the last message again / shrink
+//   left-click   = show the last message again / shrink      (on a file: open it)
+//   mouse wheel  = older / newer page of files
+//   rest on a file = a 300 x 300 preview card (picture, video frame, or the start of a .txt)
 //   right-click  = close
 //   Esc          = close
 //
@@ -15,51 +21,71 @@
 // maddis-os talks to us through its second serial port (COM2), which QEMU puts on localhost:4444.
 // In maddis-os, type:  notify hello there
 //
-// Build (in Ubuntu):  x86_64-w64-mingw32-gcc -O2 -s island.c -o island.exe -mwindows -lgdi32 -lws2_32 -lgdiplus
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <windows.h>
-#include <objidl.h>               // (needed by gdiplus.h)
-#include <gdiplus.h>              // Windows' picture loader (for dot.png)
-#include <math.h>
-#include <string.h>
-#include <wchar.h>
+// Build (in Ubuntu):  make island      (six files, one command)
 
-#define W 640                    // the invisible canvas; the pill is drawn inside it
-#define H 170                    // tall enough for a 6-line message
-#define TOP 6                    // the pill hangs from the top, like the real Dynamic Island
-#define PORT 4444
-#define MAX_MSG 480
-#define MAX_LINES 8
-#define SHOW_SECONDS 5.0f        // how long a message stays open
+#include "island.h"
 
-static HWND win;
-static HDC canvas;
-static unsigned *px;             // the pixels we draw: 0xAARRGGBB
-static HFONT font, mono;          // normal text, and a typewriter font for ASCII art
+
+HWND win;
+HDC canvas;
+unsigned *px;             // the pixels we draw_frame: 0xAARRGGBB
+HFONT font, mono, font_row, font_head, font_foot;   // message, ASCII art, file rows, headers, footer
+HFONT font_pv, font_badge;                          // the preview's text, the count badges
+int H = 180;              // canvas height: grows to fit the panel (worked out at startup)
+static int win_x, win_y;         // where the window sits on the screen
+int screen_w, screen_h;          // the screen's size in pixels
+int rows_per_page = PER_PAGE;   // fewer on a short screen, so the home folder is never cut off
 
 // the pill's size right now, where it wants to be, and how fast it's moving
-static float pill_w = 36, pill_h = 36, goal_w, goal_h, speed_w = 0, speed_h = 0;
-static float text_fade = 0, clock_t_ = 0, msg_w = 290, msg_h = 46, close_at = 0;
+float pill_w = 36, pill_h = 36, goal_w, goal_h, speed_w = 0, speed_h = 0;
+float text_fade = 0, clock_t_ = 0, msg_w = 290, msg_h = 46, close_at = 0;
 static int big = 0;                       // start small: nothing to show yet
 static wchar_t message[MAX_MSG + 1] = L"";
-static wchar_t *lines[MAX_LINES];         // the message split into lines
-static int line_count = 0, line_h = 16;
+wchar_t *lines[MAX_LINES];         // the message split into lines
+int line_count = 0, line_h = 16;
 
-// ---------- the cable to maddis-os ----------
+// the panel: how tall it is now, where it wants to be, and how fast it's moving
+float panel_h = 0, panel_goal = 0, panel_speed = 0, panel_fade = 0;
+static int panel_open = 0;
+static float leave_at = 0, scan_at = 0;
+int mouse_x = -1, mouse_y = -1;    // the mouse in window pixels (-1 = not over the island)
+Entry files[SECTIONS][KEEP];
+int file_count[SECTIONS], page[SECTIONS], folder_ok[SECTIONS];
+wchar_t folder[SECTIONS][MAX_PATH];
+const wchar_t *const section_name[SECTIONS] = { L"Downloads", L"Screenshots", L"Home" };
+wchar_t status[128] = L"";         // what the footer says for a few seconds after you drop files
+float status_until = 0;
+
+// ---------- what you have selected ----------
+unsigned char sel[SECTIONS][KEEP];  // 1 = this file is picked
+int sel_count = 0;
+int sel_last_s = -1, sel_last_row = -1;   // the last row you clicked (Shift+click counts from here)
+
+// ---------- the app_cable to maddis-os ----------
 static SOCKET sock = INVALID_SOCKET;
-static int connected = 0, connecting = 0, wait_ticks = 0;
+int connected = 0, connecting = 0, wait_ticks = 0;
 static char inbuf[1024];
 static int inlen = 0;
 
-static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+float app_clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-// ---------- your picture (dot.png), shrunk once into a small square ----------
-#define ICON 64
-static float icon[ICON * ICON][4];          // premultiplied: alpha, red, green, blue (0..1)
-static int have_icon = 0;
+// ---------- Inter: if the font files are next to island.exe, use them ----------
+static int have_inter = 0;
+static void app_load_fonts(void) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(NULL, path, MAX_PATH);                // where island.exe lives
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (!slash) return;
+    static const wchar_t *const files[] = { L"Inter-Regular.ttf", L"Inter-Medium.ttf", L"Inter-SemiBold.ttf", NULL };
+    for (int i = 0; files[i]; i++) {
+        wcscpy(slash + 1, files[i]);
+        if (AddFontResourceExW(path, FR_PRIVATE, 0)) have_inter = 1;   // private: only this program sees it
+    }
+}
+float icon[ICON * ICON][4];          // premultiplied: alpha, red, green, blue (0..1)
+int have_icon = 0;
 
-static void load_icon(void) {
+static void app_load_icon(void) {
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(NULL, path, MAX_PATH);                // where island.exe lives
     wchar_t *slash = wcsrchr(path, L'\\');
@@ -104,23 +130,29 @@ static void load_icon(void) {
 }
 
 // read the picture at any position (smoothly blending the 4 nearest pixels)
-static void icon_at(float u, float v, float out[4]) {
-    u = clampf(u, 0, ICON - 1.001f); v = clampf(v, 0, ICON - 1.001f);
+void app_icon_at(float u, float v, float out[4]) {
+    u = app_clampf(u, 0, ICON - 1.001f); v = app_clampf(v, 0, ICON - 1.001f);
     int x = (int)u, y = (int)v; float fx = u - x, fy = v - y;
     for (int k = 0; k < 4; k++)
         out[k] = icon[y * ICON + x][k] * (1 - fx) * (1 - fy) + icon[y * ICON + x + 1][k] * fx * (1 - fy)
                + icon[(y + 1) * ICON + x][k] * (1 - fx) * fy + icon[(y + 1) * ICON + x + 1][k] * fx * fy;
 }
 
-static void set_goal(void) {
+static void app_set_goal(void) {
     if (big) { goal_w = msg_w; goal_h = msg_h; }   // open: shows the text
     else     { goal_w = 120;   goal_h = 36; }      // small: just the picture
+    if (panel_h > 0.5f) {                          // the box widens and narrows in step with the panel,
+        float k = panel_h / panel_full_h();        // so closing is one smooth motion instead of a snap
+        if (k > 1) k = 1;
+        float wide = 120 + (PANEL_W - 120) * k;
+        if (goal_w < wide) goal_w = wide;
+    }
 }
 
-static void open_for_a_while(void) { big = 1; close_at = clock_t_ + SHOW_SECONDS; set_goal(); }
+static void app_open_for_a_while(void) { big = 1; close_at = clock_t_ + SHOW_SECONDS; app_set_goal(); }
 
 // show a new message: split it into lines, measure it, then make the pill pop to fit it
-static void show_message(const char *text) {
+static void app_show_message(const char *text) {
     int n = MultiByteToWideChar(CP_UTF8, 0, text, -1, message, MAX_MSG);
     if (n <= 0) return;
     message[MAX_MSG] = 0;
@@ -141,14 +173,14 @@ static void show_message(const char *text) {
         if (sz.cx > widest) widest = (float)sz.cx;
         line_h = sz.cy;
     }
-    if (line_count > 1) { msg_w = clampf(widest + 46 + 30, 160, W - 20); msg_h = clampf(line_count * line_h + 26.0f, 46, H - TOP - 20); }
-    else                { msg_w = clampf(widest + 90, 160, W - 20);      msg_h = 46; }
-    open_for_a_while();
+    if (line_count > 1) { msg_w = app_clampf(widest + 46 + 30 + SHOT_W + 8, 160, MSG_MAX_W); msg_h = app_clampf(line_count * line_h + 26.0f, 46, MSG_MAX_H); }
+    else                { msg_w = app_clampf(widest + 90 + SHOT_W + 8, 160, MSG_MAX_W);      msg_h = 46; }
+    app_open_for_a_while();
     speed_h += 7;                                // a little "pop" so you notice it
     text_fade = 0;
 }
 
-static void disconnect(void) {
+static void app_disconnect(void) {
     if (sock != INVALID_SOCKET) closesocket(sock);
     sock = INVALID_SOCKET;
     connected = connecting = 0;
@@ -157,7 +189,7 @@ static void disconnect(void) {
 }
 
 // called every frame: connect if we can, read any new lines
-static void cable(void) {
+static void app_cable(void) {
     if (sock == INVALID_SOCKET) {
         if (wait_ticks > 0) { wait_ticks--; return; }
         sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -177,22 +209,22 @@ static void cable(void) {
         fd_set wr, ex; FD_ZERO(&wr); FD_ZERO(&ex); FD_SET(sock, &wr); FD_SET(sock, &ex);
         struct timeval now = { 0, 0 };
         if (select(0, NULL, &wr, &ex, &now) > 0) {
-            if (FD_ISSET(sock, &ex)) { disconnect(); return; }
+            if (FD_ISSET(sock, &ex)) { app_disconnect(); return; }
             connecting = 0; connected = 1;
-        } else if (--wait_ticks <= 0) disconnect();
+        } else if (--wait_ticks <= 0) app_disconnect();
         return;
     }
     for (;;) {                                   // read whatever maddis-os sent
         int n = recv(sock, inbuf + inlen, (int)sizeof inbuf - 1 - inlen, 0);
-        if (n == 0) { disconnect(); return; }    // maddis-os turned off
-        if (n < 0) { if (WSAGetLastError() != WSAEWOULDBLOCK) disconnect(); return; }
+        if (n == 0) { app_disconnect(); return; }    // maddis-os turned off
+        if (n < 0) { if (WSAGetLastError() != WSAEWOULDBLOCK) app_disconnect(); return; }
         inlen += n;
         inbuf[inlen] = 0;
         char *nl;
         while ((nl = memchr(inbuf, '\n', inlen)) != NULL) {   // one line = one message
             *nl = 0;
             if (nl > inbuf && nl[-1] == '\r') nl[-1] = 0;
-            if (inbuf[0]) show_message(inbuf);
+            if (inbuf[0]) app_show_message(inbuf);
             int used = (int)(nl - inbuf) + 1;
             memmove(inbuf, nl + 1, inlen - used);
             inlen -= used;
@@ -201,112 +233,206 @@ static void cable(void) {
     }
 }
 
-// move toward the goal like a spring (overshoots a little, then settles = the bounce)
-static void spring(float *now, float *speed, float goal) {
+// move toward the goal like a app_spring (overshoots a little, then settles = the bounce)
+static void app_spring(float *now, float *speed, float goal) {
     *speed += (goal - *now) * 0.16f;
     *speed *= 0.70f;
     *now += *speed;
 }
 
-static void draw(void) {
-    memset(px, 0, W * H * 4);
+// =====================================================================
+// YOUR FILES: Downloads, Screenshots, and your home folder
+// =====================================================================
 
-    float cx = W / 2.0f, cy = TOP + pill_h / 2;                          // hangs from the top
-    float left = cx - pill_w / 2, right = cx + pill_w / 2;
-    float corner = pill_h / 2 < 24 ? pill_h / 2 : 24;                    // small = a pill, tall = rounded box
-    float zone = pill_h < 46 ? pill_h : 46;                              // the space on the left for the picture
+// The three folders we ask Windows for. These IDs are fixed numbers (they are FOLDERID_Downloads,
+// FOLDERID_Screenshots and FOLDERID_Profile), written out here so the program needs no library for them.
+static const KNOWNFOLDERID id_downloads   = { 0x374de290, 0x123f, 0x4565, { 0x91, 0x64, 0x39, 0xc4, 0x92, 0x5e, 0x46, 0x7b } };
+static const KNOWNFOLDERID id_screenshots = { 0xb7bede81, 0xdf94, 0x4682, { 0xa7, 0xd8, 0x57, 0xa5, 0x26, 0x20, 0xb8, 0x6f } };
+static const KNOWNFOLDERID id_profile     = { 0x5e6c858f, 0x0e22, 0x4760, { 0x9a, 0xfe, 0xea, 0x33, 0x17, 0xb6, 0x71, 0x73 } };
 
-    // 1) the text, white on black, using Windows' own font drawing
-    if (text_fade > 0.01f && line_count > 0) {
-        SetBkMode(canvas, TRANSPARENT);
-        SetTextColor(canvas, RGB(255, 255, 255));
-        if (line_count == 1) {
-            SelectObject(canvas, font);
-            RECT box = { (LONG)(left + zone * 0.9f), (LONG)(cy - 20), (LONG)(right - zone * 0.5f), (LONG)(cy + 20) };
-            DrawTextW(canvas, lines[0], -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP | DT_END_ELLIPSIS);
-        } else {                                                         // ASCII art: typewriter font, lined up left
-            SelectObject(canvas, mono);
-            float y0 = cy - line_count * line_h / 2.0f;
-            for (int i = 0; i < line_count; i++) {
-                RECT box = { (LONG)(left + zone + 6), (LONG)(y0 + i * line_h), (LONG)(right - 12), (LONG)(y0 + (i + 1) * line_h) };
-                DrawTextW(canvas, lines[i], -1, &box, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX);
-            }
-        }
-        GdiFlush();
-    }
-
-    // the pulsing dot on the left: green = connected to maddis-os, grey = waiting
-    float dot_x = left + zone / 2, dot_r = 5.0f + 1.2f * sinf(clock_t_ * 3.0f);
-    float icon_size = zone * 0.66f * (1.0f + 0.04f * sinf(clock_t_ * 3.0f));     // your picture, gently pulsing
-    float icon_left = dot_x - icon_size / 2, icon_top = cy - icon_size / 2;
-    float icon_strength = connected ? 1.0f : 0.35f;                               // faded while waiting
-    float dot_R = connected ? 48 : 120, dot_G = connected ? 209 : 120, dot_B = connected ? 88 : 120;
-
-    // 2) every pixel: is it inside the pill? (smooth edges, no jaggies)
-    for (int y = 0; y < H; y++) {
-        for (int x = 0; x < W; x++) {
-            unsigned *p = &px[y * W + x];
-            float fx = x + 0.5f, fy = y + 0.5f;
-            // distance to the edge of a rounded box (a pill when it's small)
-            float qx = fabsf(fx - cx) - (pill_w / 2 - corner), qy = fabsf(fy - cy) - (pill_h / 2 - corner);
-            float ox = qx > 0 ? qx : 0, oy = qy > 0 ? qy : 0, in = qx > qy ? qx : qy;
-            float d = sqrtf(ox * ox + oy * oy) + (in < 0 ? in : 0) - corner;
-            float inside = clampf(0.5f - d, 0, 1);                       // 1 = inside, 0 = outside
-            if (inside <= 0) { *p = 0; continue; }
-
-            float txt = ((*p >> 16) & 255) / 255.0f * text_fade;         // how much text is on this pixel
-            float dd = sqrtf((fx - dot_x) * (fx - dot_x) + (fy - cy) * (fy - cy)) - dot_r;
-            float dot = clampf(0.5f - dd, 0, 1);
-
-            if (have_icon) dot = 0;                                      // your picture replaces the dot
-            float R = txt * 255 * (1 - dot) + dot_R * dot;              // black pill + white text + the dot
-            float G = txt * 255 * (1 - dot) + dot_G * dot;
-            float B = txt * 255 * (1 - dot) + dot_B * dot;
-            if (have_icon && fx >= icon_left && fx < icon_left + icon_size && fy >= icon_top && fy < icon_top + icon_size) {
-                float c[4];
-                float to_mid = sqrtf((fx - dot_x) * (fx - dot_x) + (fy - cy) * (fy - cy));
-                float round = clampf(icon_size / 2 - to_mid + 0.5f, 0, 1);  // cut it into a circle, smooth edge
-                icon_at((fx - icon_left) / icon_size * ICON - 0.5f, (fy - icon_top) / icon_size * ICON - 0.5f, c);
-                float k = icon_strength * round;
-                float ia = c[0] * k;                                     // lay the picture on top
-                R = c[1] * k * 255 + R * (1 - ia);
-                G = c[2] * k * 255 + G * (1 - ia);
-                B = c[3] * k * 255 + B * (1 - ia);
-            }
-            float a = inside;                                            // Windows wants "premultiplied" colors
-            *p = ((unsigned)(a * 255) << 24) | ((unsigned)(R * a) << 16) | ((unsigned)(G * a) << 8) | (unsigned)(B * a);
-        }
-    }
-
-    // 3) hand the picture to Windows. Clear pixels are see-through AND click-through.
-    POINT from = { 0, 0 };
-    SIZE size = { W, H };
-    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    UpdateLayeredWindow(win, NULL, NULL, &size, canvas, &from, 0, &blend, ULW_ALPHA);
+void app_status(const wchar_t *text) {
+    wcsncpy(status, text, 127);
+    status[127] = 0;
+    status_until = clock_t_ + 4.0f;
 }
 
-static void tick(void) {
+int menu_open = 0, menu_x = 0, menu_y = 0, menu_hover = -1, menu_paste_ok = 1;
+
+int pv_x = 0, pv_y = 0;                  // where the card sits this frame
+float preview_fade = 0;                  // 0 = hidden, 1 = fully there
+static int pv_section = -1, pv_row = -1;        // the file the mouse is resting on
+static float pv_since = 0;                      // since when
+static int pv_loaded = 0;                       // have we tried to read it yet?
+Preview *pv_cur = NULL;                  // the preview being shown
+
+static void app_tick(void) {
     clock_t_ += 0.016f;
-    cable();
-    spring(&pill_w, &speed_w, goal_w);
-    spring(&pill_h, &speed_h, goal_h);
-    if (pill_w < pill_h) pill_w = pill_h;                                // never thinner than a circle
-    if (big && clock_t_ > close_at) { big = 0; set_goal(); }             // shown long enough: shrink back
+    app_cable();
+    app_spring(&pill_w, &speed_w, goal_w);
+    app_spring(&pill_h, &speed_h, goal_h);
+    if (pill_w < pill_h) pill_w = pill_h;                               // never thinner than a circle
+    if (big && clock_t_ > close_at) big = 0;                            // shown long enough: shrink back
+
+    // where is the mouse? (we ask, instead of waiting to be told, so it also works while you drag a file over the island)
+    POINT cur;
+    GetCursorPos(&cur);
+    mouse_x = cur.x - win_x; mouse_y = cur.y - win_y;
+    Hit under = panel_hit_test(mouse_x, mouse_y);
+    int on_menu = menu_open && mouse_x >= menu_x && mouse_x < menu_x + MENU_W
+                               && mouse_y >= menu_y && mouse_y < menu_y + MENU_H;   // the menu is part of the island too
+    if (under.kind == HIT_NONE && !on_menu) {
+        if (menu_open) menu_close();                                  // the mouse left everything: the menu goes first
+        mouse_x = mouse_y = -1;
+    }
+    if (under.kind != HIT_NONE || on_menu) leave_at = clock_t_ + LEAVE_GRACE;
+    int open = under.kind != HIT_NONE || on_menu || clock_t_ < leave_at;   // hovering out closes it, selection or not
+    menu_hover = on_menu ? menu_item_at(mouse_x, mouse_y) : -1;
+    if (open && !panel_open) scan_at = 0;                               // just opened: read the folders now
+    panel_open = open;
+    if (open && clock_t_ >= scan_at) { panel_rescan(); scan_at = clock_t_ + RESCAN_SECONDS; }
+    panel_goal = open ? panel_full_h() : 0;
+    app_set_goal();
+    if (open) app_spring(&panel_h, &panel_speed, panel_goal);              // opening keeps its little bounce
+    else {                                                             // closing: a calm ease, no snap
+        panel_speed = 0;
+        panel_h += (0 - panel_h) * 0.28f;
+        if (panel_h < 0.5f) panel_h = 0;
+    }
+
+    // the preview card: rest on a file row for a moment and it shows you what the file is
+    //
+    // The order matters: take what finished FIRST, then ask for the file under the mouse.
+    // Asking never throws a finished result away, so nothing can be lost between the two.
+    int want_preview = 0;
+    if (under.kind == HIT_FILE && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {    // not while you click or drag
+        if (under.section != pv_section || under.row != pv_row) {
+            pv_section = under.section; pv_row = under.row;
+            pv_since = clock_t_; pv_loaded = 0;                   // the old card stays up until the new one is ready
+        }
+        Preview *done = preview_poll();                          // did one finish in the background?
+        if (done) {
+            wchar_t want[MAX_PATH * 2 + 2];
+            panel_file_path(under.section, under.row, want);
+            if (wcscmp(done->path, want) == 0) { pv_cur = done; pv_loaded = 1; }   // and is it the file we are on?
+        }
+        if (clock_t_ - pv_since >= PREVIEW_DWELL) {
+            if (!pv_loaded) {
+                Preview *hit = preview_request(under.section, under.row);       // the cached picture, or the "loading" card
+                if (hit) { pv_cur = hit; pv_loaded = 1; }
+            }
+            if (pv_cur) {
+                preview_place(mouse_x, mouse_y);                // right beside the pointer
+                want_preview = 1;
+            }
+        } else if (pv_cur) want_preview = 1;                     // still the previous file's card, for a moment
+    } else { pv_section = pv_row = -1; pv_loaded = 0; }           // pv_cur stays, so the card fades out instead of popping
+    float want_pf = want_preview ? 1.0f : 0.0f;
+    preview_fade += (want_pf - preview_fade) * (want_pf > preview_fade ? 0.25f : 0.25f);
+    if (preview_fade < 0.01f) preview_fade = 0;
+
     int settled = fabsf(pill_w - goal_w) < 30 && fabsf(pill_h - goal_h) < 12;
-    float want = (big && settled) ? 1.0f : 0.0f;                         // text fades in once it's open
+    float want = (big && settled) ? 1.0f : 0.0f;                        // text fades in once it's open
     text_fade += (want - text_fade) * (want > text_fade ? 0.12f : 0.35f);
-    draw();
+    float want_panel = (open && panel_h > panel_full_h() - 30) ? 1.0f : 0.0f;   // the panel's words fade in once it's open
+    panel_fade += (want_panel - panel_fade) * (want_panel > panel_fade ? 0.18f : 0.22f);   // fades out with the height
+    draw_frame();
 }
 
-static LRESULT CALLBACK on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+// Windows sends the mouse wheel to the window that has the keyboard focus, not to the one under the mouse.
+// So we watch the wheel ourselves and take only the ones that happen over the island.
+static HHOOK wheel_hook = NULL;
+
+static LRESULT CALLBACK app_wheel_hook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && wp == WM_MOUSEWHEEL) {
+        if (menu_open) return 1;                                       // nothing flips behind an open menu
+        MSLLHOOKSTRUCT *m = (MSLLHOOKSTRUCT *)lp;
+        POINT p = { (int)m->pt.x - win_x, (int)m->pt.y - win_y };       // the mouse, in our own pixels
+        Hit hit = panel_hit_test(p.x, p.y);
+        if (hit.kind != HIT_NONE && panel_open) {                        // over the island, panel open: flip a page
+            int s = hit.kind == HIT_PANEL ? panel_section_at(p.y) : hit.section;
+            if (s >= 0) panel_turn_page(s, (short)HIWORD(m->mouseData) < 0 ? +1 : -1);   // wheel down = older files
+            return 1;                                                    // and nobody else sees this wheel event
+        }
+    }
+    return CallNextHookEx(NULL, code, wp, lp);
+}
+
+static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-    case WM_TIMER:       tick(); return 0;
-    case WM_LBUTTONDOWN:                                                 // nothing to show yet: stay small
-        if (line_count) { if (big) { big = 0; set_goal(); } else open_for_a_while(); }
+    case WM_TIMER:       app_tick(); return 0;
+    case WM_LBUTTONDOWN: {
+        int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+        if (menu_open) {                                    // a menu is up: run what was clicked, or put it away
+            int item = menu_item_at(mx, my);
+            int s = panel_section_at(my);
+            if (s < 0) s = 0;
+            if (item >= 0 && menu_item_enabled(item)) menu_run(item, s);
+            menu_close();
+            return 0;
+        }
+        Hit hit = panel_hit_test(mx, my);
+        if (hit.kind == HIT_SHOT) { actions_take_screenshot(); return 0; }   // the camera button
+        int ctrl = GetKeyState(VK_CONTROL) & 0x8000, shift = GetKeyState(VK_SHIFT) & 0x8000;
+        if (hit.kind == HIT_FILE) {                             // click = select, like a file explorer
+            if (ctrl) panel_select_toggle(hit.section, hit.row);
+            else if (shift && sel_last_s == hit.section && sel_last_row >= 0) panel_select_range(hit.section, sel_last_row, hit.row);
+            else panel_select_only(hit.section, hit.row);
+        }
+        else if (hit.kind == HIT_PREV) panel_turn_page(hit.section, -1);
+        else if (hit.kind == HIT_NEXT) panel_turn_page(hit.section, +1);
+        else if (hit.kind == HIT_PILL && line_count) { if (big) big = 0; else app_open_for_a_while(); }   // nothing to show yet: stay small
+        else if (hit.kind == HIT_PANEL) panel_select_clear();            // the empty parts of the panel clear the selection
         return 0;
-    case WM_RBUTTONDOWN: DestroyWindow(h); return 0;
-    case WM_KEYDOWN:     if (wp == VK_ESCAPE) DestroyWindow(h); return 0;
-    case WM_DESTROY:     PostQuitMessage(0); return 0;
+    }
+    case WM_LBUTTONDBLCLK: {                                    // double-click = open
+        if (menu_open) return 0;
+        Hit hit = panel_hit_test((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF));
+        if (hit.kind == HIT_FILE) actions_open(hit.section, hit.row);
+        return 0;
+    }
+    case WM_MOUSEWHEEL: {
+        if (menu_open) return 0;                                          // the wheel does nothing behind an open menu
+        POINT p = { (short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF) };     // the wheel reports screen pixels
+        ScreenToClient(h, &p);
+        Hit hit = panel_hit_test(p.x, p.y);
+        int s = hit.kind == HIT_PANEL ? panel_section_at(p.y) : hit.section;         // in a gap or the footer: the section it belongs to
+        if (hit.kind != HIT_NONE && s >= 0)
+            panel_turn_page(s, (short)(wp >> 16) < 0 ? +1 : -1);                    // wheel down = older files
+        return 0;
+    }
+    case WM_DROPFILES:   actions_files_dropped((HDROP)wp); return 0;
+    case WM_RBUTTONDOWN: {                                             // right-click = the same actions, on the mouse
+        int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+        if (menu_open) { menu_close(); return 0; }
+        Hit hit = panel_hit_test(mx, my);
+        if (hit.kind == HIT_FILE && !panel_is_selected(hit.section, hit.row)) panel_select_only(hit.section, hit.row);
+        menu_open_at(mx, my);
+        return 0;
+    }
+    case WM_KEYDOWN: {
+        int ctrl = GetKeyState(VK_CONTROL) & 0x8000;
+        int s = panel_section_at(mouse_y);                            // the section the mouse is in
+        if (s < 0) s = 0;
+        if (wp == VK_ESCAPE) {                                        // menu first, then the selection, then the island
+            if (menu_open) menu_close();
+            else if (sel_count) panel_select_clear();
+            else DestroyWindow(h);
+        }
+        else if (wp == VK_DELETE) actions_delete_selected();
+        else if (ctrl && (wp == 'C' || wp == 'X')) {
+            if (actions_clipboard_put(wp == 'X')) {
+                wchar_t msg[64];
+                swprintf(msg, 64, L"%s %d file%s", wp == 'X' ? L"cut" : L"copied", sel_count, sel_count == 1 ? L"" : L"s");
+                app_status(msg);
+            }
+        }
+        else if (ctrl && wp == 'V') actions_clipboard_paste(s);
+        else if (ctrl && wp == 'A') panel_select_page(s);
+        else if (wp == VK_NEXT || wp == VK_RIGHT) panel_turn_page(s, +1);   // PageDown / Right = older page
+        else if (wp == VK_PRIOR || wp == VK_LEFT) panel_turn_page(s, -1);   // PageUp / Left = newer page
+        return 0;
+    }
+    case WM_DESTROY:     if (wheel_hook) UnhookWindowsHookEx(wheel_hook); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -317,20 +443,37 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     CreateMutexW(NULL, FALSE, L"maddis_island_only_one");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     SetProcessDPIAware();                                                // sharp on high-res screens
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);                       // the shell's thumbnail maker needs this
+    preview_init();                                                       // the thread that reads the previews
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);                                    // turn on Windows networking
 
     WNDCLASSW wc = { 0 };
-    wc.lpfnWndProc = on_event;
+    wc.style = CS_DBLCLKS;                                                // we need double-click messages
+    wc.lpfnWndProc = app_on_event;
     wc.hInstance = inst;
     wc.hCursor = LoadCursor(NULL, IDC_HAND);
     wc.lpszClassName = L"hellow_meow_island";
     RegisterClassW(&wc);
 
-    int screen_w = GetSystemMetrics(SM_CXSCREEN);
+    // how many file rows fit on this screen? (fewer on a short one, so the home folder is never cut off)
+    screen_w = GetSystemMetrics(SM_CXSCREEN);
+    screen_h = GetSystemMetrics(SM_CYSCREEN);
+    int free_h = screen_h - 4 - TOP - 6 - MSG_MAX_H - FOOT_H - 14 - SECTIONS * HEAD_H;
+    rows_per_page = free_h / (SECTIONS * ROW_H);
+    if (rows_per_page > PER_PAGE) rows_per_page = PER_PAGE;
+    if (rows_per_page < 3) rows_per_page = 3;
+    H = (int)(TOP + MSG_MAX_H + 6 + panel_full_h() + 8);
+    if (H < TOP + PREVIEW + 12) H = TOP + PREVIEW + 12;                   // always room for the preview card
+    if (H > screen_h - 4) H = screen_h - 4;
+    if (H < 180) H = 180;
+
+    win_x = (screen_w - W) / 2; win_y = 4;
     win = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,   // see-through, on top, no taskbar
                           wc.lpszClassName, L"", WS_POPUP,                       // no frame at all
-                          (screen_w - W) / 2, 4, W, H, NULL, NULL, inst, NULL);
+                          win_x, win_y, W, H, NULL, NULL, inst, NULL);
+    DragAcceptFiles(win, TRUE);                                          // you can drop files on it
+    wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, app_wheel_hook, inst, 0);   // the wheel, even without focus
 
     BITMAPINFO bi = { 0 };
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
@@ -341,20 +484,42 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     canvas = CreateCompatibleDC(NULL);
     HBITMAP bmp = CreateDIBSection(canvas, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
     SelectObject(canvas, bmp);
+    app_load_fonts();                                                        // Inter, if it came with us
+    const wchar_t *ui      = have_inter ? L"Inter"          : L"Segoe UI";
+    const wchar_t *ui_med  = have_inter ? L"Inter Medium"   : L"Segoe UI";
+    const wchar_t *ui_semi = have_inter ? L"Inter SemiBold" : L"Segoe UI";
+    int w_med  = have_inter ? FW_NORMAL : FW_SEMIBOLD;      // Inter's weights are families of their own
+    int w_semi = have_inter ? FW_NORMAL : FW_SEMIBOLD;
     mono = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, FIXED_PITCH, L"Consolas");
-    font = CreateFontW(-20, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    font = CreateFontW(-20, 0, 0, 0, w_semi, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, ui_semi);
+    font_row = CreateFontW(-15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, ui);
+    font_head = CreateFontW(-15, 0, 0, 0, w_semi, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, ui_semi);
+    font_foot = CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, ui);
+    font_pv = CreateFontW(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                           CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, FIXED_PITCH, L"Consolas");      // a .txt preview stays monospaced
+    font_badge = CreateFontW(-11, 0, 0, 0, w_med, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, ui_med);
 
-    load_icon();                                                         // dot.png next to island.exe, if there is one
-    set_goal();
-    draw();
+    panel_find_folder(0, &id_downloads,   L"\\Downloads");
+    panel_find_folder(1, &id_screenshots, L"\\Pictures\\Screenshots");
+    panel_find_folder(2, &id_profile,     L"");
+
+    app_load_icon();                                                         // dot.png next to island.exe, if there is one
+    app_set_goal();
+    draw_frame();
     ShowWindow(win, SW_SHOWNOACTIVATE);
     SetTimer(win, 1, 16, NULL);                                          // about 60 frames a second
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
-    disconnect();
+    app_disconnect();
+    preview_shutdown();                                                  // stop the preview thread
     WSACleanup();
     return 0;
 }
+

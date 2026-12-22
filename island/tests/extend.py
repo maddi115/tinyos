@@ -1,0 +1,382 @@
+import re, os
+
+ISL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))   # island/
+SRC = {f: open(os.path.join(ISL, f), encoding='utf-8').read().split('\n')
+       for f in ['island.c', 'panel.c', 'preview.c']}
+
+def code_of(l):
+    out, i, in_s = [], 0, False
+    while i < len(l):
+        ch = l[i]
+        if in_s:
+            out.append(ch)
+            if ch == '\\' and i + 1 < len(l):
+                out.append(l[i+1]); i += 1
+            elif ch == '"': in_s = False
+            i += 1; continue
+        if ch == '"':
+            in_s = True; out.append(ch); i += 1; continue
+        if ch == '/' and i + 1 < len(l) and l[i+1] == '/': break
+        out.append(ch); i += 1
+    return ''.join(out).rstrip()
+
+def grab(name):
+    for f, lines in SRC.items():
+        for i, l in enumerate(lines):
+            if not l or l[0] in ' \t#/': continue
+            if not re.search(r'\b%s\s*\(' % re.escape(name), l): continue
+            c = code_of(l)
+            if c.endswith(';'): continue
+            if c.endswith('}'): return l
+            out = [l]
+            for j in range(i + 1, len(lines)):
+                out.append(lines[j])
+                if lines[j] == '}':
+                    break
+            return '\n'.join(out)
+    raise SystemExit('not found: ' + name)
+
+def grab_define(name):
+    for f, lines in SRC.items():
+        for l in lines:
+            if l.startswith('#define %s ' % name) or l.startswith('#define %s(' % name):
+                return l
+    h = open(os.path.join(ISL, 'island.h'), encoding='utf-8').read().split('\n')
+    for l in h:
+        if l.startswith('#define %s ' % name) or l.startswith('#define %s(' % name):
+            return l
+    raise SystemExit('define not found: ' + name)
+
+def grab_line(prefix):
+    for f, lines in SRC.items():
+        for l in lines:
+            if l.startswith(prefix):
+                return l
+    h = open(os.path.join(ISL, 'island.h'), encoding='utf-8').read().split('\n')
+    for l in h:
+        if l.startswith(prefix):
+            return l
+    raise SystemExit('line not found: ' + prefix)
+
+def grab_typedef(marker, end_prefix):
+    pools = list(SRC.values()) + [open(os.path.join(ISL, 'island.h'), encoding='utf-8').read().split('\n')]
+    for lines in pools:
+        for i, l in enumerate(lines):
+            if not l.startswith('typedef struct {'):
+                continue
+            if marker not in l and not (i + 1 < len(lines) and marker in lines[i + 1]):
+                continue
+            if l.rstrip().endswith(';'):
+                return l
+            out = [l]
+            for j in range(i + 1, len(lines)):
+                out.append(lines[j])
+                if lines[j].startswith(end_prefix):
+                    return '\n'.join(out)
+    h = open(os.path.join(ISL, 'island.h'), encoding='utf-8').read().split('\n')
+    for i, l in enumerate(h):
+        if l.startswith('typedef struct {') and i + 1 < len(h) and marker in h[i + 1]:
+            out = [l]
+            for j in range(i + 1, len(h)):
+                out.append(h[j])
+                if h[j].startswith(end_prefix):
+                    return '\n'.join(out)
+    raise SystemExit('typedef not found')
+
+header = '''// the island's logic, compiled on Linux and run against the real source files
+// pvstate.c is compiled as the REAL file (not a copy) - it is plain C with no Windows.
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+#include <stddef.h>
+#include "pvstate.h"
+
+typedef unsigned long long ULONGLONG;
+typedef struct { unsigned int dwLowDateTime; unsigned int dwHighDateTime; } FILETIME;
+typedef union { struct { unsigned int LowPart; unsigned int HighPart; }; unsigned long long QuadPart; } ULARGE_INTEGER;
+typedef struct { unsigned short wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds; } SYSTEMTIME;
+#define MAX_PATH 260
+#define S_OK 0
+
+static int CompareFileTime(const FILETIME *a, const FILETIME *b) {
+    unsigned long long x = ((unsigned long long)a->dwHighDateTime << 32) | a->dwLowDateTime;
+    unsigned long long y = ((unsigned long long)b->dwHighDateTime << 32) | b->dwLowDateTime;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+static FILETIME fake_now;
+static void GetSystemTimeAsFileTime(FILETIME *t) { *t = fake_now; }
+static void FileTimeToSystemTime(const FILETIME *t, SYSTEMTIME *st) {
+    (void)t; memset(st, 0, sizeof *st); st->wMonth = 12; st->wDay = 21; st->wYear = 2026;
+}
+'''
+
+for d in ['W', 'TOP', 'ISLAND_VERSION', 'SECTIONS', 'PER_PAGE', 'KEEP', 'PANEL_W', 'ROW_H', 'HEAD_H',
+          'FOOT_H', 'PREVIEW', 'PREVIEW_PAD', 'PREVIEW_CACHE', 'PREVIEW_GAP', 'PREVIEW_TEXT_CHARS',
+          'SHOT_W', 'SHOT_H']:
+    header += grab_define(d) + '\n'
+header += grab_line('enum { HIT_NONE') + '\n'
+header += grab_line('enum { PV_NONE') + '\n'
+header += grab_typedef('int used;', '} Preview;') + '\n'
+header += grab_typedef('wchar_t name[MAX_PATH];', '} Entry;') + '\n'
+header += grab_line('typedef struct { int kind, section, row; } Hit;') + '\n'
+header += '''
+static int rows_per_page = PER_PAGE;
+static int H = 180;
+static int win_x = 0, screen_w = 1920;
+
+static float pill_w = 36, pill_h = 36, goal_w, goal_h, speed_w = 0, speed_h = 0;
+static float text_fade = 0, clock_t_ = 0, msg_w = 290, msg_h = 46, close_at = 0;
+static int big = 0, panel_open = 0;
+static float panel_h = 0, panel_goal = 0, panel_speed = 0, panel_fade = 0;
+static int mouse_x = -1, mouse_y = -1;
+
+static Entry files[SECTIONS][KEEP];
+static int file_count[SECTIONS], page[SECTIONS], folder_ok[SECTIONS];
+static wchar_t folder[SECTIONS][MAX_PATH];
+static const wchar_t *const section_name[SECTIONS] = { L"Downloads", L"Screenshots", L"Home" };
+
+static unsigned char sel[SECTIONS][KEEP];
+static int sel_count = 0, sel_last_s = -1, sel_last_row = -1;
+
+static Preview previews[PREVIEW_CACHE];
+static unsigned long long preview_clock = 0;
+static int pv_x = 0, pv_y = 0;
+static Preview *pv_cur = NULL;            // the preview being shown (the cache never throws this one away)
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+'''
+
+funcs = ['panel_add_entry', 'panel_page_count', 'panel_turn_page', 'panel_hit_test',
+         'panel_section_at', 'panel_full_h', 'panel_top', 'panel_section_top',
+         'panel_fmt_size', 'panel_fmt_age', 'panel_is_selected', 'panel_select_clear',
+         'panel_select_set', 'panel_select_only', 'panel_select_toggle', 'panel_select_range',
+         'panel_select_page', 'preview_ends_ci', 'preview_kind_of', 'preview_clear',
+         'preview_find', 'preview_slot', 'preview_place', 'app_set_goal', 'panel_shot_x']
+protos = []
+for f in funcs:
+    first = code_of(grab(f).split('\n')[0])
+    protos.append(first[:first.index('{')].strip() + ';')
+body = '\n'.join(protos) + '\n\n' + '\n'.join(grab(f) for f in funcs)
+
+tail = '''
+static int fails = 0, checks = 0;
+#define CHECK(cond) do { checks++; if (!(cond)) { printf("FAIL line %d: %s\\n", __LINE__, #cond); fails++; } } while (0)
+#define CHECK_WS(got, want) do { checks++; if (wcscmp((got), (want)) != 0) { printf("FAIL line %d: got '%ls' want '%ls'\\n", __LINE__, (got), (want)); fails++; } } while (0)
+static FILETIME ft(unsigned long long t) { FILETIME f; f.dwLowDateTime = (unsigned int)(t & 0xffffffffu); f.dwHighDateTime = (unsigned int)(t >> 32); return f; }
+
+int main(void) {
+    Hit h; wchar_t b[64];
+    for (int i = 0; i < 300; i++) panel_add_entry(0, L"x", (unsigned long long)i, ft(1000 + (unsigned long long)i));
+    CHECK(file_count[0] == KEEP);
+    for (int i = 0; i + 1 < file_count[0]; i++) CHECK(CompareFileTime(&files[0][i].when, &files[0][i + 1].when) > 0);
+    CHECK(files[0][0].size == 299);
+    CHECK(files[0][KEEP - 1].size == 300 - KEEP);
+    CHECK(panel_page_count(0) == 20);
+
+    file_count[1] = 0;  CHECK(panel_page_count(1) == 0);
+    file_count[1] = 13; CHECK(panel_page_count(1) == 1);
+    file_count[1] = 14; CHECK(panel_page_count(1) == 2);
+    page[1] = 0; panel_turn_page(1, -1); CHECK(page[1] == 0);
+    panel_turn_page(1, +1); CHECK(page[1] == 1);
+    panel_turn_page(1, +1); CHECK(page[1] == 1);
+
+    pill_w = PANEL_W; pill_h = 36; panel_h = panel_full_h();
+    float cx = W / 2.0f, left = cx - pill_w / 2, right = cx + pill_w / 2;
+    h = panel_hit_test((int)cx, TOP + 10);                        CHECK(h.kind == HIT_PILL);
+    h = panel_hit_test((int)(left - 5), TOP + 10);               CHECK(h.kind == HIT_NONE);
+    CHECK(panel_shot_x() > left && panel_shot_x() + SHOT_W < right);
+    h = panel_hit_test((int)(panel_shot_x() + SHOT_W / 2), (int)(TOP + pill_h / 2)); CHECK(h.kind == HIT_SHOT);
+    h = panel_hit_test((int)(panel_shot_x() + SHOT_W + 4), (int)(TOP + pill_h / 2));     CHECK(h.kind == HIT_PILL);
+    h = panel_hit_test((int)cx, (int)(TOP + pill_h + 2));        CHECK(h.kind == HIT_PANEL);
+    h = panel_hit_test((int)(left + 20), (int)(panel_section_top(0) + 10));   CHECK(h.kind == HIT_PANEL);
+    h = panel_hit_test((int)(right - 20), (int)(panel_section_top(0) + 10));  CHECK(h.kind == HIT_NEXT && h.section == 0);
+    h = panel_hit_test((int)(right - 88), (int)(panel_section_top(0) + 10));  CHECK(h.kind == HIT_PREV && h.section == 0);
+    h = panel_hit_test((int)(left + 40), (int)(panel_section_top(0) + HEAD_H + 5)); CHECK(h.kind == HIT_FILE && h.section == 0 && h.row == 0);
+    page[1] = 0;
+    h = panel_hit_test((int)(left + 40), (int)(panel_section_top(1) + HEAD_H + 5)); CHECK(h.kind == HIT_FILE && h.section == 1 && h.row == 0);
+    h = panel_hit_test((int)(left + 40), (int)(panel_section_top(1) + HEAD_H + 13 * ROW_H + 5)); CHECK(h.kind == HIT_PANEL);
+    h = panel_hit_test((int)cx, (int)(panel_top() + panel_h - 5)); CHECK(h.kind == HIT_PANEL);
+    h = panel_hit_test((int)cx, (int)(TOP + pill_h + panel_h + 20)); CHECK(h.kind == HIT_NONE);
+    CHECK(panel_section_at((int)(panel_section_top(2) + HEAD_H + 3)) == 2);
+    CHECK(panel_section_at((int)(panel_top() + panel_h - 5)) == -1);
+    page[0] = 1;
+    h = panel_hit_test((int)(left + 40), (int)(panel_section_top(0) + HEAD_H + 5)); CHECK(h.kind == HIT_FILE && h.row == 13);
+    page[0] = 0;
+    panel_h = 0;
+    h = panel_hit_test((int)cx, (int)(TOP + pill_h + 20));        CHECK(h.kind == HIT_NONE);
+
+    panel_fmt_size(b, 64, 0);             CHECK_WS(b, L"0 B");
+    panel_fmt_size(b, 64, 1023);          CHECK_WS(b, L"1023 B");
+    panel_fmt_size(b, 64, 1024);          CHECK_WS(b, L"1.0 KB");
+    panel_fmt_size(b, 64, 1536);          CHECK_WS(b, L"1.5 KB");
+    panel_fmt_size(b, 64, 1048576);       CHECK_WS(b, L"1.0 MB");
+    panel_fmt_size(b, 64, 1073741824ull); CHECK_WS(b, L"1.00 GB");
+
+    unsigned long long now = 134100000000000000ull;
+    fake_now = ft(now);
+    panel_fmt_age(b, 64, ft(now - 30ull * 10000000ull));            CHECK_WS(b, L"just now");
+    panel_fmt_age(b, 64, ft(now - 300ull * 10000000ull));           CHECK_WS(b, L"5m ago");
+    panel_fmt_age(b, 64, ft(now - 7200ull * 10000000ull));          CHECK_WS(b, L"2h ago");
+    panel_fmt_age(b, 64, ft(now - 2ull * 86400ull * 10000000ull));  CHECK_WS(b, L"2d ago");
+    panel_fmt_age(b, 64, ft(now - 30ull * 86400ull * 10000000ull)); CHECK_WS(b, L"12/21/26");
+    panel_fmt_age(b, 64, ft(now + 5000ull));                        CHECK_WS(b, L"just now");
+
+    big = 0; panel_h = 0; app_set_goal(); CHECK(goal_w == 120 && goal_h == 36);
+    big = 1; msg_w = 300; msg_h = 46; panel_h = 0; app_set_goal(); CHECK(goal_w == 300 && goal_h == 46);
+
+    // the box widens and narrows in step with the panel, so closing is one smooth motion
+    big = 0; panel_h = panel_full_h(); app_set_goal(); CHECK(goal_w == PANEL_W);
+    panel_h = panel_full_h() / 2;      app_set_goal(); CHECK(goal_w > 120 && goal_w < PANEL_W);
+    panel_h = 0;                       app_set_goal(); CHECK(goal_w == 120);
+
+    // ---------- the preview card ----------
+    CHECK(preview_kind_of(L"photo.PNG") == PV_IMAGE);
+    CHECK(preview_kind_of(L"a.jpg") == PV_IMAGE);
+    CHECK(preview_kind_of(L"clip.mp4") == PV_VIDEO);
+    CHECK(preview_kind_of(L"clip.MKV") == PV_VIDEO);
+    CHECK(preview_kind_of(L"notes.txt") == PV_TEXT);
+    CHECK(preview_kind_of(L"notes.TXT") == PV_TEXT);
+    CHECK(preview_kind_of(L"archive.zip") == PV_NONE);
+    CHECK(preview_kind_of(L"noext") == PV_NONE);
+    CHECK(preview_kind_of(L"txt") == PV_NONE);
+    CHECK(preview_kind_of(L"my.txt.bak") == PV_NONE);
+    CHECK(preview_kind_of(L"") == PV_NONE);
+
+    H = 1076;
+    preview_place(400, 500);
+    CHECK(pv_x == 400 + PREVIEW_GAP);
+    CHECK(pv_y == 500 - PREVIEW / 2);
+    CHECK(pv_x > 400);
+    preview_place(W - 10, 500);
+    CHECK(pv_x == W - 10 - PREVIEW_GAP - PREVIEW);
+    CHECK(pv_x + PREVIEW < W - 10);
+    preview_place(400, 20);       CHECK(pv_y == TOP + 2);
+    preview_place(400, H - 10);   CHECK(pv_y + PREVIEW <= H - 2);
+
+    for (int i = 0; i < PREVIEW_CACHE; i++) preview_clear(&previews[i]);
+    FILETIME t1 = ft(1000), t2 = ft(2000);
+    Preview *first = preview_slot();
+    first->used = 1; first->kind = PV_IMAGE; first->when = t1; first->stamp = ++preview_clock;
+    wcscpy(first->path, L"C:\\\\x\\\\a.png");
+    CHECK(preview_find(L"C:\\\\x\\\\a.png", t1) == first);
+    CHECK(preview_find(L"C:\\\\x\\\\a.png", t2) == NULL);
+    CHECK(preview_find(L"C:\\\\x\\\\b.png", t1) == NULL);
+    for (int i = 0; i < PREVIEW_CACHE; i++) {
+        Preview *s = preview_slot();
+        s->used = 1; s->when = t1; s->stamp = ++preview_clock;
+        swprintf(s->path, MAX_PATH * 2, L"C:\\\\x\\\\f%d.txt", i);
+    }
+    CHECK(preview_find(L"C:\\\\x\\\\a.png", t1) == NULL);
+    CHECK(preview_find(L"C:\\\\x\\\\f7.txt", t1) != NULL);
+
+    // ---------- the selection ----------
+    file_count[0] = 0; page[0] = 0;
+    for (int i = 0; i < 40; i++) panel_add_entry(0, L"f", 1, ft(1000 + (unsigned long long)i));
+    panel_select_clear();
+    CHECK(sel_count == 0);
+    panel_select_only(0, 3);    CHECK(sel_count == 1 && panel_is_selected(0, 3));
+    panel_select_only(0, 5);    CHECK(sel_count == 1 && !panel_is_selected(0, 3) && panel_is_selected(0, 5));
+    panel_select_toggle(0, 5);  CHECK(sel_count == 0 && !panel_is_selected(0, 5));
+    panel_select_toggle(0, 7);  CHECK(sel_count == 1 && panel_is_selected(0, 7));
+    panel_select_clear(); panel_select_range(0, 2, 5);
+    CHECK(sel_count == 4 && panel_is_selected(0, 2) && panel_is_selected(0, 5) && !panel_is_selected(0, 6));
+    panel_select_clear(); panel_select_range(0, 5, 2);
+    CHECK(sel_count == 4 && panel_is_selected(0, 2) && panel_is_selected(0, 5));
+    panel_select_page(0);      CHECK(sel_count == rows_per_page);
+    panel_select_clear();
+    CHECK(!panel_is_selected(0, 999) && !panel_is_selected(2, 0));
+    panel_select_set(0, 999, 1); CHECK(sel_count == 0);
+
+    // =====================================================================
+    // THE PREVIEW PIPELINE: the hand-off between the worker and the UI.
+    // These are the checks v2.2 did not have - and the one that would have
+    // caught the bug that killed the preview card.
+    // =====================================================================
+    PvState st;
+    wchar_t wpath[PV_PATH_MAX];
+    unsigned long long gen = 0, gen2 = 0;
+
+    // B1: a finished result is collected exactly once, and asking for the file again
+    //     does not throw it away. (This is fault 1, the reason the card never came back.)
+    pv_init(&st);
+    CHECK(pv_request(&st, L"C:\\\\x\\\\a.png") == 1);
+    CHECK(pv_take_next(&st, wpath, &gen) == 1);
+    CHECK_WS(wpath, L"C:\\\\x\\\\a.png");
+    CHECK(pv_finish(&st, gen, 1) == 1);
+    CHECK(st.ready == 1);
+    CHECK(pv_state_of(&st) == PV_READY);
+    pv_request(&st, L"C:\\\\x\\\\a.png");             // the UI asks again - the result must survive
+    CHECK(st.ready == 1);
+    CHECK(pv_collect(&st, &gen2) == 1);
+    CHECK(gen2 == gen);
+    CHECK(st.ready == 0);
+    CHECK(pv_collect(&st, &gen2) == 0);              // exactly once
+
+    // B2: asking for the same file twice while it is being read starts ONE job
+    pv_init(&st);
+    CHECK(pv_request(&st, L"C:\\\\x\\\\b.png") == 1);
+    CHECK(pv_take_next(&st, wpath, &gen) == 1);
+    CHECK(pv_request(&st, L"C:\\\\x\\\\b.png") == 0);  // already reading it
+    CHECK(pv_request(&st, L"C:\\\\x\\\\b.png") == 0);
+    CHECK(st.has_next == 0);                          // and nothing extra was queued
+    CHECK(pv_take_next(&st, wpath, &gen2) == 0);      // so there is no second job
+
+    // B3: a result for a stale generation is dropped, and the card keeps the current file
+    pv_init(&st);
+    pv_request(&st, L"C:\\\\x\\\\c.png");
+    pv_take_next(&st, wpath, &gen);
+    pv_request(&st, L"C:\\\\x\\\\d.png");               // the mouse moved on: c is cancelled
+    CHECK(pv_wants(&st, gen) == 0);
+    CHECK(pv_finish(&st, gen, 1) == 0);               // so its result is dropped
+    CHECK(st.ready == 0);
+    CHECK(pv_take_next(&st, wpath, &gen2) == 1);      // and d is read instead
+    CHECK_WS(wpath, L"C:\\\\x\\\\d.png");
+    CHECK(gen2 != gen);
+
+    // B4: the picture that is on screen is never thrown away by a newer one
+    for (int i = 0; i < PREVIEW_CACHE; i++) preview_clear(&previews[i]);
+    for (int i = 0; i < PREVIEW_CACHE; i++) {
+        previews[i].used = 1;
+        previews[i].stamp = (unsigned long long)(PREVIEW_CACHE - i);
+        swprintf(previews[i].path, MAX_PATH * 2, L"C:\\\\x\\\\s%d.txt", i);
+    }
+    pv_cur = &previews[0];                            // the oldest one, and the one on screen
+    CHECK(preview_slot() != &previews[0]);
+    pv_cur = NULL;
+
+    // B5: a cancelled job stops before it writes its result
+    pv_init(&st);
+    pv_request(&st, L"C:\\\\x\\\\e.png");
+    pv_take_next(&st, wpath, &gen);
+    CHECK(pv_wants(&st, gen) == 1);                   // it is wanted
+    pv_request(&st, L"C:\\\\x\\\\f.png");               // now it is not
+    CHECK(pv_wants(&st, gen) == 0);
+    CHECK(pv_finish(&st, gen, 1) == 0);
+    CHECK(st.ready == 0);
+
+    // a result that is already waiting is not read a second time
+    pv_init(&st);
+    pv_request(&st, L"C:\\\\x\\\\g.png");
+    pv_take_next(&st, wpath, &gen);
+    pv_finish(&st, gen, 1);
+    CHECK(pv_request(&st, L"C:\\\\x\\\\g.png") == 0);
+    CHECK(st.has_next == 0);
+    CHECK(pv_state_of(&st) == PV_READY);
+
+    // a file that cannot be read leaves nothing waiting, and the job is over
+    pv_init(&st);
+    pv_request(&st, L"C:\\\\x\\\\h.png");
+    pv_take_next(&st, wpath, &gen);
+    CHECK(pv_finish(&st, gen, 0) == 0);
+    CHECK(st.ready == 0);
+    CHECK(st.busy == 0);
+    CHECK(pv_state_of(&st) == PV_IDLE);
+
+    if (fails) printf("%d of %d checks FAILED\\n", fails, checks);
+    else       printf("all %d checks passed\\n", checks);
+    return fails != 0;
+}
+'''
+
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'test.c'), 'w', encoding='utf-8').write(header + body + '\n' + tail)
+print('test.c rebuilt from the split sources')

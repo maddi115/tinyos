@@ -250,7 +250,7 @@ Leave with **Ctrl+C twice**.
 
 ## The island (a pill at the top of your Windows screen)
 
-`island/island.c` is a small Windows program (about 20 KB). It floats at the top of your screen
+`island/island.c` is a small Windows program. It floats at the top of your screen
 and shows messages from maddis-os. The dot is green when it's connected, grey when it's waiting.
 
 ```
@@ -277,6 +277,51 @@ C:\maddis\start-maddis.bat
 
 In maddis-os, type `notify hello there` and watch the pill.
 Messages from the other maddis-os window (`send hi`) pop up there too.
+
+### Your files on hover (island v2.3)
+
+Point at the pill and it opens a panel with your newest Windows files:
+
+| Section | Folder |
+|---|---|
+| Downloads | your Downloads folder |
+| Screenshots | your Pictures\Screenshots folder |
+| Home | your home folder (C:\Users\you) |
+
+- Each section shows the 13 most recent files, newest first, with size and age.
+- **The list never scrolls - it flips pages.** The mouse wheel (no click needed), the `<` `>` arrows in a
+  section's header, and `PageDown` / `PageUp` / `Left` / `Right` all move one whole page of that section.
+- **Click selects, double-click opens**, like a file explorer. `Ctrl`+click adds or removes one,
+  `Shift`+click takes a range, `Ctrl+A` takes the page.
+- **Right-click opens a menu with the same actions on the mouse**: Open, Copy, Cut, Paste, Delete,
+  Select all - and **Quit**, so you never need Task Manager.
+- `Ctrl+C` copies the selection to the clipboard in Explorer's own format. If a picture is selected, the
+  picture itself goes on the clipboard too. `Ctrl+X` cuts; `Ctrl+V` pastes into the section under the
+  mouse (files only, never overwriting) - and if the clipboard holds a picture, it is saved as `pasted.png`.
+- `Del` moves the selection to the Recycle Bin. There is no permanent delete.
+- **The camera button** beside your picture in the pill takes a screenshot of the whole screen (the
+  island hides itself for that frame) and saves it in your Screenshots folder as `Screenshot (N).png`,
+  the first free N, never overwriting.
+- Drag files from Explorer onto a section to copy them into that folder. Nothing is ever overwritten.
+- **Rest on a file** and a 300 x 300 card appears to the right of the pointer: pictures, a still frame of
+  a video, or the start of a `.txt` file. The card shows the file's name and "loading…" at once, and the
+  picture lands in it when it is ready. The picture is read on a background thread, so a 19 MB
+  screenshot no longer freezes the animation - and each file is read **once**, not once per frame.
+- **Hovering out closes the panel smoothly** - it eases shut, and the card fades with it. It closes even
+  when something is selected; the selection is kept.
+- `Esc` closes the menu first, then clears the selection, then closes the island.
+- The look is a black theme in the shadcn style; the text is **Inter**, shipped in `island/fonts/`.
+
+**The source is split into eight files**: `island.c` (the app), `panel.c` (the file list), `actions.c` (what
+you can do to a file), `preview.c` (the preview card), `pvstate.c` (the rules for handing a preview from
+the background thread to the UI - plain C, no Windows, so it can be tested on its own), `menu.c` (the
+right-click menu) and `draw.c` (every pixel), with `island.h` holding what they share. `make island`
+builds them into one `island.exe`.
+
+**What gets read from your disk.** To draw the list it reads only names, sizes and dates. A preview
+reads the file you are pointing at (a picture, a video frame, or the first 4 KB of a text file), and
+a file's bytes are read when you click it. Nothing is sent anywhere. Pictures are decoded by Windows'
+own picture engine; video frames come from the same shell thumbnail maker Explorer uses.
 
 ---
 

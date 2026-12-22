@@ -68,8 +68,8 @@ host: maddis
 host-win: maddis.exe
 
 # ---------- the island (a Windows program, built from Ubuntu) ----------
-island/island.exe: island/island.c
-> x86_64-w64-mingw32-gcc -O2 -s island/island.c -o island/island.exe -mwindows -lgdi32 -lws2_32 -lgdiplus
+island/island.exe: island/island.c island/panel.c island/actions.c island/preview.c island/pvstate.c island/menu.c island/draw.c island/island.h island/pvstate.h
+> x86_64-w64-mingw32-gcc -O2 -s island/island.c island/panel.c island/actions.c island/preview.c island/pvstate.c island/menu.c island/draw.c -o island/island.exe -mwindows -lgdi32 -lws2_32 -lgdiplus -lshell32 -lole32
 
 island: island/island.exe
 
@@ -77,6 +77,7 @@ WINDIR = /mnt/c/maddis
 windows: kernel-x86.elf island/island.exe maddis.exe disk.img
 > mkdir -p $(WINDIR)
 > cp kernel-x86.elf island/island.exe maddis.exe windows/start-maddis.bat windows/start-maddis-vm.bat $(WINDIR)/
+> cp island/fonts/*.ttf island/fonts/LICENSE.txt $(WINDIR)/ 2>/dev/null || true   # Inter, for the island
 > test -f $(WINDIR)/disk.img || cp disk.img $(WINDIR)/
 > @echo "done. in PowerShell run:  C:\\maddis\\start-maddis.bat"
 
