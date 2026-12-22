@@ -23,7 +23,7 @@ the code.
 
 | file | what it is |
 |---|---|
-| `track.sh` | **the performance tracker** (v1.2). Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me - or a **live view** that refreshes every 3 seconds. |
+| `track.sh` | **the performance tracker** (v1.4). Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me - or a **live view** that refreshes every 3 seconds and never goes quiet. |
 | `bench.c` | the pixel pass from `draw.c`, on its own, so the cost of our own drawing can be measured without Windows. This is where "4.25 ms per frame with the panel open" came from. |
 | `reports/` | the measurements you save (`./track.sh --save`). Every v3 change gets a "before" and an "after" report here. |
 
@@ -42,6 +42,8 @@ cd ~/tinyos/island/perf
 ./track.sh --compare reports/before-A1-*.txt reports/after-A1-*.txt
 ./track.sh --seconds 10        # a longer sample
 ./track.sh --selftest          # print the Windows commands it would run
+./track.sh --no-powershell     # skip PowerShell entirely (if it is the thing that hangs)
+./track.sh --live --ps         # the live view, and also ask PowerShell for the Windows CPU load
 ```
 
 It prints a plain block like this:
@@ -110,6 +112,36 @@ Two honest details: the Windows CPU load needs PowerShell, and PowerShell from W
 is slow, so it is refreshed every third tick and the age of the number is shown.
 And the live view measures the island's CPU over the time since the previous tick,
 so the first tick shows \`?\` (there is no previous tick to compare against).
+
+### v1.4 - five minutes of silence, and what caused it
+
+The user's live run printed **nothing for over five minutes**. The cause was mine:
+the live tick called into Windows **before it drew anything**, and the first thing
+it called was PowerShell - whose first launch from WSL can take a very long time
+(or wedge). The panel was behind that call, so the terminal looked dead, and
+Ctrl-C did not even get a final block out.
+
+The rule now: **the live view draws first and measures second.** Every call into
+Windows is killed after 3 s (4 s for PowerShell), with a hard kill 2 s later.
+PowerShell is **off by default** in the live view and comes back with `--ps`.
+Only one tasklist call per tick (the row is parsed once instead of three times),
+and if Windows does not answer, the panel says so and keeps the last numbers it
+had instead of blanking.
+
+### v1.3 - the live view must never go quiet
+
+The first live run on the user's machine printed nothing: the tick waited for
+PowerShell (whose first launch can take a while) *before* drawing the panel, so
+the terminal looked frozen. Now:
+
+- **Every call into Windows has a timeout** (8 s for PowerShell, 5 s for tasklist),
+  so a stuck call cannot freeze the view.
+- **The panel is drawn first**, with the cheap numbers (tasklist), and the slow
+  numbers (threads/handles, the Windows CPU load) are gathered *after* the draw,
+  so they show up on the next tick.
+- **`--no-powershell`** skips PowerShell altogether if it is the thing that is slow.
+- The live view prints "starting the live view" before the first measurement, so
+  it is obvious that the tracker is alive.
 
 ### v1.1 - what changed and why
 
