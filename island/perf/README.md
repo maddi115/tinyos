@@ -23,7 +23,7 @@ the code.
 
 | file | what it is |
 |---|---|
-| `track.sh` | **the performance tracker** (v1.1). Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me. |
+| `track.sh` | **the performance tracker** (v1.2). Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me - or a **live view** that refreshes every 3 seconds. |
 | `bench.c` | the pixel pass from `draw.c`, on its own, so the cost of our own drawing can be measured without Windows. This is where "4.25 ms per frame with the panel open" came from. |
 | `reports/` | the measurements you save (`./track.sh --save`). Every v3 change gets a "before" and an "after" report here. |
 
@@ -33,6 +33,8 @@ the code.
 cd ~/tinyos/island/perf
 
 ./track.sh                     # measure right now, print the block
+./track.sh --live              # LIVE: refreshes every 3 seconds, Ctrl-C to stop
+./track.sh --live 1            # LIVE: refreshes every 1 second
 ./track.sh --label before-A1  # a named report
 ./track.sh --save              # and save it into reports/
 ./track.sh --baseline          # with the island, then without it, then start it again:
@@ -79,6 +81,35 @@ What each line means:
 
 `--selftest` prints the Windows commands the script runs, so they can be checked
 by eye.
+
+### the live view
+
+\`./track.sh --live\` draws a live panel in the terminal and refreshes it every 3 seconds:
+
+```text
+=== island perf (LIVE, every 3s) ===
+tick 12            2026-12-22 11:58:03   elapsed 00:36
+island.exe         : pid 8640, cpu 100.0% of one core, rss 33.4 MB, threads 3, handles 88
+windows cpu load   : 14.2% (the whole Windows machine, 2 s old)
+windows cores      : 8
+island cpu history : ▁▂▃▄▅▆▇█▇▆▅▄▃▂▁   (last ticks, 0-100% of one core)
+windows call time  : 130 ms p50 / 190 ms p95 / 240 ms max
+wsl timer jitter   : 17 ms p50 / 19 ms p95 / 41 ms max
+frame stats        :
+                 (none yet - the v3 HUD lands in Stage A)
+
+Ctrl-C to stop. The final block is printed when you stop - copy that one.
+```
+
+The sparkline is the island's own CPU over the last ticks: it shows a flat line at
+the top when the island is pegging a core, and a flat line at the bottom when v3 has
+taught it to sleep. **Ctrl-C stops it and prints the copyable block**, so a live run
+ends with something you can paste back.
+
+Two honest details: the Windows CPU load needs PowerShell, and PowerShell from WSL
+is slow, so it is refreshed every third tick and the age of the number is shown.
+And the live view measures the island's CPU over the time since the previous tick,
+so the first tick shows \`?\` (there is no previous tick to compare against).
 
 ### v1.1 - what changed and why
 

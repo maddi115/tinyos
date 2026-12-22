@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# island/perf/track.sh - the island's performance tracker (v1.1).
+# island/perf/track.sh - the island's performance tracker (v1.2).
 #
 # Run it in WSL (Ubuntu). It measures island.exe running on Windows from the
 # outside and prints one plain block you can copy straight back.
 #
 #   ./track.sh                    measure now
+#   ./track.sh --live             LIVE view, refreshing every 3 seconds (Ctrl-C to stop)
+#   ./track.sh --live 1           LIVE view, refreshing every 1 second
 #   ./track.sh --label before     label the report
 #   ./track.sh --save             also write it to island/perf/reports/
 #   ./track.sh --baseline         measure with the island, then without it,
@@ -27,8 +29,11 @@ LABEL=""
 SAMPLE=5
 SAVE=0
 BASELINE=0
+LIVE=0
+PERIOD=3
 COMPARE_A=""
 COMPARE_B=""
+SELFTEST=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -36,13 +41,16 @@ while [ $# -gt 0 ]; do
     --seconds) SAMPLE="${2:-5}"; shift 2 ;;
     --save) SAVE=1; shift ;;
     --baseline) BASELINE=1; shift ;;
+    --live) LIVE=1; PERIOD="${2:-3}"; shift 2 ;;
     --compare) COMPARE_A="$1"; COMPARE_B="${2:-}"; shift 2 ;;
     --selftest) SELFTEST=1; shift ;;
-    --help|-h) sed -n '2,22p' "$0" | sed 's/^# //'; exit 0 ;;
+    --help|-h) sed -n '2,25p' "$0" | sed 's/^# //'; exit 0 ;;
     *) echo "unknown option: $1 (try --help)"; exit 2 ;;
   esac
 done
-SELFTEST="${SELFTEST:-0}"
+
+ESC="$(printf '\033')"
+SPARK=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
 
 # ---------- where are the Windows tools? (never rely on them being on PATH) ----------
 find_win() {
@@ -64,6 +72,11 @@ PS_LOAD='$c=Get-CimInstance Win32_Processor|Measure-Object -Property LoadPercent
 now_stamp() { date +%Y-%m-%d_%H%M; }
 now_readable() { date '+%Y-%m-%d %H:%M:%S'; }
 ms_now() { date +%s%3N 2>/dev/null || echo 0; }
+elapsed_str() {
+  local s="$1" h m
+  h=$((s/3600)); m=$((s%3600/60)); s=$((s%60))
+  printf "%02d:%02d:%02d" "$h" "$m" "$s"
+}
 
 system_cpu_snapshot() {
   awk '/^cpu /{t=0;i=0; for(n=2;n<=NF;n++){t+=$n; if(n==4||n==5) i+=$n} print t, i}' /proc/stat
@@ -111,11 +124,10 @@ island_ps() {
     | tr -d '\r' | grep -E '^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$' | head -1
 }
 
-# how long does a call into Windows take? (a Windows-side "is the machine busy" probe)
 win_latency() {
   [ -n "$TASKLIST" ] || { echo "0 0 0 0"; return; }
-  local i t0 t1 out=""
-  for i in 1 2 3 4 5 6 7 8; do
+  local n="${1:-8}" i t0 t1 out=""
+  for i in $(seq 1 "$n"); do
     t0="$(ms_now)"
     "$TASKLIST" /FI "IMAGENAME eq island.exe" /FO CSV /NH >/dev/null 2>&1
     t1="$(ms_now)"
@@ -127,8 +139,9 @@ win_latency() {
          printf "%d %d %d %d", a[int((NR-1)*0.5)+1], a[int((NR-1)*0.95)+1], a[NR], NR}'
 }
 
+# jitter with fewer samples when we are in live mode (the tick has to stay short)
 jitter() {
-  local n=60 i t0 t1 out=""
+  local n="${1:-60}" i t0 t1 out=""
   for i in $(seq 1 "$n"); do
     t0="$(ms_now)"; sleep 0.016; t1="$(ms_now)"
     out="$out $((t1-t0))"
@@ -167,14 +180,14 @@ measure() {
   else
     ISL_CPU="0.0"
   fi
-  JIT="$(jitter)"
+  JIT="$(jitter 60)"
   WINLAT="$(win_latency)"
 }
 
 frame_stats() {
   local f="/mnt/c/maddis/island-perf.txt"
   if [ -f "$f" ]; then
-    tail -6 "$f" | sed 's/^/                 /'
+    tail -4 "$f" | sed 's/^/                 /'
   else
     echo "                 (none yet - the v3 HUD lands in Stage A)"
   fi
@@ -224,6 +237,108 @@ compare_reports() {
   echo "=== end ==="
 }
 
+# ---------- the live view ----------
+LIVE_STOP=0
+LIVE_HIST=""
+LIVE_TICK=0
+LIVE_START=0
+
+live_finish() {
+  LIVE_STOP=1
+}
+
+sparkline() {
+  local out="" v idx
+  for v in $LIVE_HIST; do
+    idx=$(awk -v v="$v" 'BEGIN{i=int(v/100*7+0.5); if(i<0)i=0; if(i>7)i=7; print i}')
+    out="$out${SPARK[$idx]}"
+  done
+  echo "$out"
+}
+
+live_draw() {
+  local pid rss cpu win th hs cores hist
+  pid="$ISL_PID"; rss="$ISL_RSS"; cpu="$ISL_CPU"; win="$WIN_CPU"
+  th="${ISL_TH:-}"; hs="${ISL_HS:-}"; cores="${WIN_CORES:-?}"
+  [ -z "$th" ] && th="?"; [ -z "$hs" ] && hs="?"
+  hist="$(sparkline)"
+  printf "$ESC[H$ESC[J"
+  echo "=== island perf (LIVE, every ${PERIOD}s) ==="
+  echo "tick $LIVE_TICK            $(now_readable)   elapsed $(elapsed_str $(( ($(ms_now) - LIVE_START) / 1000 )))"
+  if [ -n "$pid" ]; then
+    echo "island.exe         : pid $pid, cpu $cpu% of one core, rss $(awk -v k="${rss:-0}" 'BEGIN{printf "%.1f MB", k/1024}'), threads $th, handles $hs"
+  else
+    echo "island.exe         : not running (no Windows island found from here)"
+  fi
+  echo "windows cpu load   : ${win:-?}% (the whole Windows machine, ${WIN_CPU_AGE:-?} s old)"
+  echo "windows cores      : $cores"
+  echo "island cpu history : $hist   (last ticks, 0-100% of one core)"
+  echo "windows call time  : $(echo "$WINLAT" | awk '{printf "%s ms p50 / %s ms p95 / %s ms max", $1,$2,$3}')"
+  echo "wsl timer jitter   : $(echo "$JIT" | awk '{printf "%s ms p50 / %s ms p95 / %s ms max", $1,$2,$3}')"
+  echo "frame stats        :"
+  frame_stats
+  echo ""
+  echo "Ctrl-C to stop. The final block is printed when you stop - copy that one."
+}
+
+live_mode() {
+  local prev_cpu="" prev_t="" t0 t1 c0 c1 dt cpu
+  LIVE_START="$(ms_now)"
+  trap live_finish INT TERM
+  printf "$ESC[?25l"   # hide the cursor while the live view is up
+  while [ "$LIVE_STOP" -eq 0 ]; do
+    t0="$(ms_now)"
+    LIVE_TICK=$((LIVE_TICK+1))
+    ISL_PID="$(island_pid)"
+    ISL_RSS="$(island_rss_kb)"
+    PS_LINE="$(island_ps || true)"
+    ISL_TH="${PS_LINE%%|*}"
+    ISL_HS="$(echo "$PS_LINE" | cut -d'|' -f2)"
+    WIN_CORES="$(echo "$PS_LINE" | cut -d'|' -f4)"
+    [ -n "$PS_LINE" ] && [ -z "$ISL_RSS" ] && ISL_RSS="$(echo "$PS_LINE" | cut -d'|' -f3)"
+    c0="$(island_cpu_s)"
+    # the Windows load needs PowerShell, and PowerShell from WSL is slow:
+    # refresh it every third tick and show how old it is
+    if [ $((LIVE_TICK % 3)) -eq 1 ] || [ -z "$WIN_CPU" ]; then
+      WIN_CPU="$(win_cpu_pct || true)"
+      WIN_CPU_AT="$(ms_now)"
+    fi
+    t1="$(ms_now)"
+    if [ -n "$c0" ] && [ -n "$prev_cpu" ]; then
+      dt=$((t1-prev_t)); [ "$dt" -le 0 ] && dt=1
+      cpu="$(awk -v a="$prev_cpu" -v b="$c0" -v t="$dt" 'BEGIN{d=b-a; if(d<0)d=0; printf "%.1f", d*100.0/t}')"
+    else
+      cpu="?"
+    fi
+    ISL_CPU="$cpu"
+    WIN_CPU_AGE=$(( ($(ms_now) - ${WIN_CPU_AT:-0}) / 1000 ))
+    prev_cpu="$c0"; prev_t="$t1"
+    case "$LIVE_HIST" in
+      "") LIVE_HIST="$cpu" ;;
+      *) LIVE_HIST="$cpu $LIVE_HIST" ;;
+    esac
+    LIVE_HIST="$(echo "$LIVE_HIST" | tr ' ' '\n' | tail -60 | tr '\n' ' ')"
+    JIT="$(jitter 20)"
+    WINLAT="$(win_latency 4)"
+    live_draw
+    # sleep out the rest of the tick, so the cadence stays honest
+    t1="$(ms_now)"
+    dt=$(( (PERIOD*1000) - (t1-t0) ))
+    [ "$dt" -gt 0 ] && sleep "$(awk -v d="$dt" 'BEGIN{printf "%.2f", d/1000}')"
+  done
+  trap - INT TERM
+  printf "$ESC[?25h"
+  echo ""
+  print_report "live ($LIVE_TICK ticks)" "live run: $LIVE_TICK ticks, ${PERIOD}s apart"
+  if [ "$SAVE" -eq 1 ]; then
+    mkdir -p "$REPORT_DIR"
+    print_report "live ($LIVE_TICK ticks)" "" > "$REPORT_DIR/live-$(now_stamp).txt"
+    echo "saved: $REPORT_DIR/live-$(now_stamp).txt"
+  fi
+  echo ""
+  echo "COPY THE BLOCK ABOVE (between === island perf report === and === end ===) AND PASTE IT BACK."
+}
+
 if [ "$SELFTEST" = "1" ]; then
   echo "tasklist : ${TASKLIST:-not found}"
   echo "taskkill : ${TASKKILL:-not found}"
@@ -236,6 +351,11 @@ if [ "$SELFTEST" = "1" ]; then
 fi
 
 if [ -n "$COMPARE_A" ]; then compare_reports; exit 0; fi
+
+if [ "$LIVE" -eq 1 ]; then
+  live_mode
+  exit 0
+fi
 
 if [ "$BASELINE" -eq 1 ]; then
   echo "(measuring with the island, then without it, then starting it again)"
