@@ -205,7 +205,7 @@ int actions_take_screenshot(void) {
     if (bmp) DeleteObject(bmp);
     DeleteDC(dc);
     ReleaseDC(NULL, screen);
-    ShowWindow(win, SW_SHOWNOACTIVATE);
+    ShowWindow(win, SW_SHOWNOACTIVATE);                  // and it comes straight back
     if (!ok) { app_status(L"could not take the screenshot"); return 0; }
     wchar_t *name = wcsrchr(path, L'\\');
     wchar_t msg[160];

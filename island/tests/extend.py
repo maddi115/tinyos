@@ -4,6 +4,18 @@ ISL = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 SRC = {f: open(os.path.join(ISL, f), encoding='utf-8').read().split('\n')
        for f in ['island.c', 'panel.c', 'preview.c']}
 
+# The island's window has to be shown somewhere, or the program runs and draws
+# every frame into a window nobody can ever see. (That happened in v2.5.)
+def _shows_window(lines):
+    for l in lines:
+        t = l.strip()
+        if t.startswith('//') or t.startswith('*'): continue      # a comment is not a call
+        if t.startswith('ShowWindow(win, SW_SHOWNOACTIVATE)'): return True
+    return False
+if not _shows_window(SRC['island.c']):
+    raise SystemExit('FAIL: island.c never calls ShowWindow(win, SW_SHOWNOACTIVATE) '
+                     '- the island would run but never be seen')
+
 def code_of(l):
     out, i, in_s = [], 0, False
     while i < len(l):
@@ -90,6 +102,7 @@ header = '''// the island's logic, compiled on Linux and run against the real so
 #include <wchar.h>
 #include <stddef.h>
 #include "pvstate.h"
+#include "gesture.h"
 
 typedef unsigned long long ULONGLONG;
 typedef struct { unsigned int dwLowDateTime; unsigned int dwHighDateTime; } FILETIME;
@@ -371,6 +384,113 @@ int main(void) {
     CHECK(st.ready == 0);
     CHECK(st.busy == 0);
     CHECK(pv_state_of(&st) == PV_IDLE);
+
+
+    // =====================================================================
+    // THE DRAG: press a file row, move, and the file lifts off.
+    // A plain click must stay a click - that is the whole promise of the
+    // press-and-move gesture.
+    // =====================================================================
+    Gesture gg;
+    gr_init(&gg);
+    CHECK(gg.armed == 0 && gg.dragging == 0);
+    gr_press(&gg, 100, 100, 1, 4);
+    CHECK(gg.armed == 1 && gg.dragging == 0);
+    CHECK(gr_move(&gg, 100, 100) == 0);              // no movement: still a click
+    CHECK(gr_move(&gg, 103, 100) == 0);              // 3 px: still a click
+    CHECK(gr_move(&gg, 100, 104) == 0);              // 4 px: still a click
+    CHECK(gg.dragging == 0);
+    CHECK(gr_move(&gg, 105, 100) == 1);              // 5 px: the drag starts
+    CHECK(gg.dragging == 1);
+    CHECK(gr_move(&gg, 400, 400) == 0);              // and it starts exactly once
+    int ps = -1, pr = -1;
+    CHECK(gr_payload(&gg, &ps, &pr) == 1);
+    CHECK(ps == 1 && pr == 4);                       // the drag carries the one file under the pointer
+    gr_release(&gg);
+    CHECK(gg.armed == 0 && gg.dragging == 0);
+    CHECK(gr_move(&gg, 500, 500) == 0);              // nothing without a press
+    CHECK(gr_payload(&gg, &ps, &pr) == 0);
+
+    // the payload is the file under the pointer, never the selection
+    gr_init(&gg);
+    gr_press(&gg, 10, 10, 2, 7);
+    CHECK(gr_payload(&gg, &ps, &pr) == 1);
+    CHECK(ps == 2 && pr == 7);
+
+    // a press while a drag is on its way is ignored: there is only ever one drag
+    gr_init(&gg);
+    gr_press(&gg, 10, 10, 0, 1);
+    CHECK(gr_move(&gg, 40, 10) == 1);            // the drag starts
+    gr_press(&gg, 90, 90, 1, 9);                 // a press during the drag
+    CHECK(gg.dragging == 1);                     // the drag is still the one that is running
+    CHECK(gr_move(&gg, 200, 200) == 0);          // and no second one starts
+    gr_release(&gg);
+    CHECK(gg.dragging == 0);
+
+    // =====================================================================
+    // THE ISLAND: it stays, but it goes quiet when you are away.
+    // It must never vanish - a program that disappears looks like a
+    // program that crashed.
+    // =====================================================================
+    Island isl;
+    isl_init(&isl);
+    CHECK(isl.awake == 1 && isl.bright == 1.0f);      // it starts lit: the program is here
+    CHECK(isl.leave_at == GR_IDLE);                  // and it does not dim straight away
+
+    CHECK(isl_update(&isl, 1, 0, 0, 0.0f) == 1);     // the pointer is on it
+    CHECK(isl.awake == 1 && isl.goal == 1.0f);
+
+    // the pointer leaves: it stays lit for a while, then it dims
+    isl_update(&isl, 0, 0, 0, 1.0f);                 // away
+    CHECK(isl.awake == 1);                           // still lit
+    isl_update(&isl, 0, 0, 0, 2.9f);
+    CHECK(isl.awake == 1);                           // 2.9 s: not yet
+    isl_update(&isl, 0, 0, 0, 4.0f);
+    CHECK(isl.awake == 0);                           // 4 s: it dims
+    CHECK(isl.goal == GR_DIM);                       // to a third - not to nothing
+    CHECK(isl.goal > 0.2f && isl.goal < 0.5f);
+
+    // a drag, a menu or a message keeps it lit
+    CHECK(isl_update(&isl, 0, 0, 1, 5.0f) == 1);
+    CHECK(isl.awake == 1 && isl.goal == 1.0f);
+    CHECK(isl_update(&isl, 0, 0, 1, 20.0f) == 1);    // even long after the idle time
+    CHECK(isl.awake == 1);
+
+    // the hotspot: the top 12 px of the screen, in the middle 560
+    CHECK(isl_hot(960, 5, 1920) == 1);
+    CHECK(isl_hot(960, 11, 1920) == 1);
+    CHECK(isl_hot(960, 12, 1920) == 0);              // below the strip
+    CHECK(isl_hot(960, -1, 1920) == 0);              // above the screen
+    CHECK(isl_hot(960 - 279, 5, 1920) == 1);         // just inside
+    CHECK(isl_hot(960 + 279, 5, 1920) == 1);
+    CHECK(isl_hot(960 - 281, 5, 1920) == 0);         // outside the middle
+    CHECK(isl_hot(960 + 281, 5, 1920) == 0);
+    CHECK(isl_hot(10, 5, 1920) == 0);                // the top left corner: nothing there
+
+    // it wakes up in the hotspot, but only if the pointer rests there
+    isl_init(&isl);
+    isl_update(&isl, 0, 0, 0, 6.0f);                // dimmed again
+    CHECK(isl.awake == 0);
+    CHECK(isl_update(&isl, 0, 1, 0, 6.0f) == 0);     // the pointer just arrived at the top
+    CHECK(isl.awake == 0);
+    CHECK(isl_update(&isl, 0, 1, 0, 6.05f) == 0);    // too soon
+    CHECK(isl_update(&isl, 0, 1, 0, 6.20f) == 1);    // now it is awake
+    CHECK(isl.awake == 1);
+    CHECK(isl_update(&isl, 0, 1, 0, 9.0f) == 1);     // and it stays awake there
+
+    // the brightness eases between full and dim
+    isl_init(&isl);
+    isl_update(&isl, 0, 0, 0, 10.0f);               // away for a long time: dim
+    CHECK(isl.awake == 0);
+    isl_tick(&isl, 0.05f);
+    CHECK(isl.bright < 1.0f && isl.bright > GR_DIM); // on its way down
+    for (int i = 0; i < 20; i++) isl_tick(&isl, 0.05f);
+    CHECK(isl.bright == GR_DIM);                    // all the way down
+    isl_update(&isl, 1, 0, 0, 11.0f);               // the pointer comes back
+    isl_tick(&isl, 0.05f);
+    CHECK(isl.bright > GR_DIM && isl.bright < 1.0f); // on its way up
+    for (int i = 0; i < 20; i++) isl_tick(&isl, 0.05f);
+    CHECK(isl.bright == 1.0f);                      // and all the way up
 
     if (fails) printf("%d of %d checks FAILED\\n", fails, checks);
     else       printf("all %d checks passed\\n", checks);

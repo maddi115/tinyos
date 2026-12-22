@@ -1,6 +1,6 @@
-# island - how it is put together (v2.3)
+# island - how it is put together (v2.4)
 
-Eight files, one program. Four layers, one loop.
+Ten files, one program. Four layers, one loop.
 
 ```
   Windows messages ──▶ app_on_event()  ─┐
@@ -13,7 +13,8 @@ Eight files, one program. Four layers, one loop.
    │  3. hover          GetCursorPos → panel_hit_test() → open or close        │
    │  4. rescan         read the three folders (every 2 s, only while open)     │
    │  5. preview        collect what finished → ask for the file under the mouse│
-   │  6. draw_frame()   everything below                                        │
+   │  6. the island     open or close it (gesture.c) - and the drag, if any      │
+   │  7. draw_frame()   everything below                                        │
    └───────────────────────────────────────────────────────────────────────────┘
                                              │
    ┌─────────────────────────────────────────▼──────────────────────────────────┐
@@ -35,6 +36,8 @@ Eight files, one program. Four layers, one loop.
 | `pvstate.c` / `pvstate.h` | **the hand-off between the worker and the UI - pure C, no Windows** | **no** |
 | `menu.c` | the right-click menu: what is in it, what is greyed out | mostly |
 | `draw.c` | every pixel: the rounded box, the panel words, the card, the menu | yes |
+| `gesture.c` / `gesture.h` | **the drag and the island's own life - pure C, no Windows** | **no** |
+| `oledrag.c` | dragging a file OUT: the OLE data object, the drop source, the drag image | yes |
 
 ## The preview pipeline
 
@@ -62,17 +65,62 @@ Three rules make it safe, and all three live in `pvstate.c`:
 3. **Generations.** Every request gets a number. A result whose number is not the current one is dropped,
    so a late picture can never land on the wrong file.
 
+## The drag, and the island's own life
+
+Two new pieces, one pure and one Windows.
+
+### The island's life (pure C, `gesture.c`)
+
+The island is always on screen. It dims to a third when the pointer is away and lights up again when
+you come back. The rules are in `gesture.c`, so they can be checked on Linux:
+
+```
+   every frame:  isl_update(over, hot, suppress, now)
+                    over     = the pointer is on the island
+                    hot      = the pointer is in the top 12 px, in the middle 560
+                    suppress = a drag, a menu or a message must keep it lit
+                  isl_tick(dt)   the brightness eases toward its goal (0.25 s)
+```
+
+The window is **never** hidden. v2.4 hid the whole island when the pointer left, and a program that
+disappears looks like a program that crashed - so the pill stays, dimmed, and only the **panel**
+closes when you move away. The panel closing is the useful half of that idea, and it was already
+there in v2.3; the island vanishing was the half that made the program look dead.
+
+### The drag out (Windows, `oledrag.c`)
+
+Press a file row, move more than 4 px, and the file lifts off:
+
+```
+   the UI thread                        the drag thread
+   ────────────                         ─────────────
+   WM_LBUTTONDOWN → gr_press()         OleInitialize()      (a drag needs an apartment)
+   the pointer moves → gr_move()       IDataObject  →  CF_HDROP (one file)
+   oledrag_start(path)                  the file's icon → the drag image
+        │                               DoDragDrop()        ← blocks until the drop
+        │  oledrag_poll()  every frame  │
+        └── the island keeps drawing ───┘  the result comes back through the job
+```
+
+Two things that are easy to get wrong, and are therefore fixed in the code:
+
+- **`DoDragDrop()` blocks.** It runs on its own thread, so the island keeps animating while you carry
+  the file around the screen.
+- **The drag only copies.** The island offers `DROPEFFECT_COPY` and nothing else, so a drop can never
+  move, rename or delete anything.
+
 ## The layers
 
 | layer | what lives there | tested without Windows? |
 |---|---|---|
 | **state** | every global: the file lists, the page numbers, the selection, the menu, the preview cache, the palette, the fonts | no |
-| **pure logic** | paging, hit-testing, section geometry, selection rules, file-type rules, card placement, **the preview state machine** | **yes - that is the Linux harness (368 checks)** |
+| **pure logic** | paging, hit-testing, section geometry, selection rules, file-type rules, card placement, **the preview state machine**, **the drag and the island's open/close rules** | **yes - that is the Linux harness (422 checks)** |
 | **Windows services** | scanning folders, opening files, copying, the clipboard, the Recycle Bin, decoding pictures, reading text | no |
 | **the renderer** | the per-pixel compositing of the box, the card and the menu | no |
 
 The important property: **the pure-logic layer has no Windows in it at all.** That is why the paging, the
-selection, the card placement and - since v2.3 - the thread hand-off can all be checked on Linux.
+selection, the card placement, - since v2.3 - the thread hand-off and - since v2.4 - the drag gesture and
+the island's own life can all be checked on Linux.
 
 ## The rendering model (the unusual part)
 
@@ -107,7 +155,10 @@ hid the right-click menu, and it hides the card's text the same way.
 4. **The card is a special case in three places** (the request, the collect and the draw) because it can
    be in three states: a picture, loading, or failed.
 5. **The window is still one namespace.** The OS side is `kernel.c` (913) + `arch/host/host.c` (295); the
-   island is eight files and about 2,300 lines.
+   island is ten files and about 2,750 lines.
+6. **The OLE objects are hand-written.** `oledrag.c` writes `IDataObject`, `IDropSource` and
+   `IEnumFORMATETC` as plain vtables in C, because the repo is plain C. It works, but every method is
+   one typo away from a crash.
 
 ## How it would look if it were built today
 

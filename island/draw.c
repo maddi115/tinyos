@@ -61,7 +61,8 @@ static void draw_menu_card(void) {
             float tr = ((*p >> 16) & 255) / 255.0f, tg = ((*p >> 8) & 255) / 255.0f, tb = (*p & 255) / 255.0f;
             float cov = tr > tg ? (tr > tb ? tr : tb) : (tg > tb ? tg : tb);
             float cr = bg[0] * (1 - cov) + tr * 255, cg = bg[1] * (1 - cov) + tg * 255, cb = bg[2] * (1 - cov) + tb * 255;
-            *p = ((unsigned)(inside * 255) << 24) | ((unsigned)(cr * inside) << 16) | ((unsigned)(cg * inside) << 8) | (unsigned)(cb * inside);
+            float a = inside * island_bright;
+            *p = ((unsigned)(a * 255) << 24) | ((unsigned)(cr * a) << 16) | ((unsigned)(cg * a) << 8) | (unsigned)(cb * a);
         }
     }
 }
@@ -116,7 +117,7 @@ static void draw_preview_card(void) {
                     cr = cr * (1 - a) + r; cg = cg * (1 - a) + g; cb = cb * (1 - a) + b;   // the picture over the card
                 }
             }
-            float a = inside * fade;
+            float a = inside * fade * island_bright;
             *p = ((unsigned)(a * 255) << 24) | ((unsigned)(cr * a) << 16) | ((unsigned)(cg * a) << 8) | (unsigned)(cb * a);
         }
     }
@@ -192,9 +193,10 @@ static void draw_panel_text(float left, float right) {
     SetTextColor(canvas, GDI(C_FOOT));
     box = (RECT){ (LONG)(left + 16), (LONG)fy, (LONG)(right - 16), (LONG)(fy + FOOT_H) };
     wchar_t hint[200];
-    if (sel_count) swprintf(hint, 200, L"%d selected   Ctrl+C copy   Ctrl+X cut   Ctrl+V paste   Del", sel_count);
+    if (drag_active) swprintf(hint, 200, L"dragging %ls", drag_name);
+    else if (sel_count) swprintf(hint, 200, L"%d selected   Ctrl+C copy   Ctrl+X cut   Ctrl+V paste   Del", sel_count);
     else          swprintf(hint, 200, L"v" ISLAND_VERSION L"   click = select   double-click = open   right-click = menu");
-    const wchar_t *foot = clock_t_ < status_until ? status : hint;
+    const wchar_t *foot = drag_active ? hint : (clock_t_ < status_until ? status : hint);
     DrawTextW(canvas, foot, -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
@@ -336,7 +338,7 @@ void draw_frame(void) {
                     B = c[3] * k * 255 + B * (1 - ia);
                 }
             }
-            float a = inside;                                           // Windows wants "premultiplied" colors
+            float a = inside * island_bright;                         // Windows wants "premultiplied" colors
             *p = ((unsigned)(a * 255) << 24) | ((unsigned)(R * a) << 16) | ((unsigned)(G * a) << 8) | (unsigned)(B * a);
         }
     }

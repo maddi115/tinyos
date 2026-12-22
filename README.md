@@ -278,7 +278,7 @@ C:\maddis\start-maddis.bat
 In maddis-os, type `notify hello there` and watch the pill.
 Messages from the other maddis-os window (`send hi`) pop up there too.
 
-### Your files on hover (island v2.3)
+### Your files on hover (island v2.4)
 
 Point at the pill and it opens a panel with your newest Windows files:
 
@@ -309,14 +309,23 @@ Point at the pill and it opens a panel with your newest Windows files:
   screenshot no longer freezes the animation - and each file is read **once**, not once per frame.
 - **Hovering out closes the panel smoothly** - it eases shut, and the card fades with it. It closes even
   when something is selected; the selection is kept.
+- **Press a file row and move: the file lifts off and follows the cursor** (v2.4). It is a real
+  Windows drag, so you can drop it on the Desktop, into a folder in Explorer, into a chat app. It
+  carries **exactly the one file under the pointer** - never the selection - and it can only **copy**:
+  a drop can never move or delete anything.
+- **The island stays, and it goes quiet when you leave it** (v2.5): it dims to about a third
+  after 3 seconds with the pointer away, and lights up again when you come back. It never vanishes -
+  a program that disappears looks like a program that crashed. The file **panel** still closes when
+  you move away, exactly as before.
 - `Esc` closes the menu first, then clears the selection, then closes the island.
 - The look is a black theme in the shadcn style; the text is **Inter**, shipped in `island/fonts/`.
 
-**The source is split into eight files**: `island.c` (the app), `panel.c` (the file list), `actions.c` (what
+**The source is split into ten files**: `island.c` (the app), `panel.c` (the file list), `actions.c` (what
 you can do to a file), `preview.c` (the preview card), `pvstate.c` (the rules for handing a preview from
-the background thread to the UI - plain C, no Windows, so it can be tested on its own), `menu.c` (the
-right-click menu) and `draw.c` (every pixel), with `island.h` holding what they share. `make island`
-builds them into one `island.exe`.
+the background thread to the UI - plain C, no Windows, so it can be tested on its own), `gesture.c`
+(the rules for the drag and for the island's own brightness - plain C as well), `oledrag.c` (dragging
+a file out), `menu.c` (the right-click menu) and `draw.c` (every pixel), with `island.h` holding what
+they share. `make island` builds them into one `island.exe`.
 
 **What gets read from your disk.** To draw the list it reads only names, sizes and dates. A preview
 reads the file you are pointing at (a picture, a video frame, or the first 4 KB of a text file), and

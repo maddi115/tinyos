@@ -11,6 +11,7 @@
 #include <shlobj.h>               // where Downloads, Pictures\Screenshots and your home folder really are
 #include <shellapi.h>             // opening a file, and dropping files on the island
 #include <shobjidl.h>              // IShellItemImageFactory: the same thumbnails Explorer shows
+#include "gesture.h"               // the drag, and the island's own life (plain C, no Windows)
 #include <math.h>
 #include <string.h>
 #include <wchar.h>
@@ -25,7 +26,7 @@
 #define MSG_MAX_H 160            // a message is never taller than this
 
 // ---------- the file panel (open while your mouse is over the island) ----------
-#define ISLAND_VERSION L"2.3"
+#define ISLAND_VERSION L"2.5.2"
 #define SECTIONS 3               // Downloads, Screenshots, home
 #define PER_PAGE 13              // newest files shown per folder
 #define KEEP 256                 // newest files remembered per folder (so you can page back)
@@ -115,6 +116,9 @@ extern int connected, connecting, wait_ticks;
 extern float icon[ICON * ICON][4];
 extern int have_icon;
 extern int menu_open, menu_x, menu_y, menu_hover, menu_paste_ok;
+extern float island_bright;      // the island's own brightness: it dims when you are away
+extern int drag_active;          // a file is on its way out of the island
+extern wchar_t drag_name[128];   // what is being dragged
 extern int pv_x, pv_y;
 extern float preview_fade;
 extern Preview *pv_cur;
@@ -160,5 +164,8 @@ void preview_place(int mx, int my);
 void panel_fmt_size(wchar_t *out, size_t n, unsigned long long bytes);
 void panel_fmt_age(wchar_t *out, size_t n, FILETIME when);
 void draw_frame(void);
+int  oledrag_start(const wchar_t *path);        // start dragging a file out of the island
+int  oledrag_poll(int *dropped);                // 1 = a drag just finished (dropped says how it ended)
+void oledrag_shutdown(void);                    // wait for a drag that is still running
 
 #endif   // ISLAND_H

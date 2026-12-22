@@ -14,7 +14,7 @@ If your tool looks for `AGENTS.md` or `CLAUDE.md`, copy this file there - it is 
 | | what it is | where | size |
 |---|---|---|---|
 | **maddis-os** | a small operating system: a kernel, a file system, a mailbox between two cores, a speed test | `kernel.c` (913 lines) + `arch/` | ~1,200 lines of C + a little assembly |
-| **the island** | a frameless Windows pill at the top of your screen: it shows messages from maddis-os, and on hover it opens a panel of your newest files with a 300 x 300 preview card | `island/` (9 source files + fonts + tests) | ~2,100 lines of C |
+| **the island** | a frameless Windows pill at the top of your screen: it shows messages from maddis-os, opens a panel of your newest files with a 300 x 300 preview card, lets you **drag a file out** of the panel, and **dims** when you leave it (but never vanishes) | `island/` (11 source files + fonts + tests) | ~2,750 lines of C |
 
 They talk to each other over a serial port. maddis-os runs inside QEMU; its second serial port
 (COM2) is exposed on `localhost:4444`; the island is the TCP client on that port. In maddis-os,
@@ -72,6 +72,14 @@ running in hosted mode, as a normal program.
 - The **camera button** next to your picture in the pill takes a screenshot of the whole screen and
   saves `Screenshot (N).png` in your Screenshots folder (first free N, never overwriting).
 - Dragging files from Explorer onto a section **copies** them in. Nothing is ever overwritten.
+- **Press a file row and move: the file lifts off and follows the cursor** (v2.4). It is a real Windows
+  drag, so you can drop it on the Desktop, into a folder in Explorer, into a chat app. It always carries
+  **exactly the one file under the pointer** - never the selection - and it can only ever **copy**.
+- **The island stays, and dims** (v2.5). It is on screen from the moment the program starts; after
+  **3 seconds** with the pointer away it eases down to about a third, and it lights up again when you
+  come back (or when the pointer rests in the **top 12 px, in the middle 560 px**). It **never** vanishes:
+  a program that disappears looks like a program that crashed. The file panel still closes when you
+  move away, exactly as before.
 - The text is **Inter** (shipped in `island/fonts/`); ASCII art and `.txt` previews use
   **Consolas**.
 - The dot is green when the island is connected to maddis-os, grey when it is waiting.
@@ -86,7 +94,7 @@ make island
 # or straight:
 x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -std=c17 -s \
   island/island.c island/panel.c island/actions.c island/preview.c island/pvstate.c \
-  island/menu.c island/draw.c -o island/island.exe \
+  island/menu.c island/draw.c island/oledrag.c island/gesture.c -o island/island.exe \
   -mwindows -lgdi32 -lws2_32 -lgdiplus -lshell32 -lole32
 
 # the OS
@@ -99,13 +107,13 @@ make windows       # the OS + the island, copied to /mnt/c/maddis
 files:
 
 ```bash
-cd island/tests && ./run.sh        # -> all 368 checks passed
+cd island/tests && ./run.sh        # -> all 425 checks passed
 ```
 
 `island/tests/extend.py` regenerates `test.c` from the real `panel.c`, `preview.c` and
-`island.h`, and `pvstate.c` is compiled as its own translation unit - not a copy. If you change
-a rule in the island, add a check for it there. The generated `test.c` and the `test` binary
-are build leftovers and are ignored by git.
+`island.h`, and `pvstate.c` and `gesture.c` are compiled as their own translation units - not
+copies. If you change a rule in the island, add a check for it there. The generated `test.c` and the
+`test` binary are build leftovers and are ignored by git.
 
 ---
 
@@ -121,6 +129,8 @@ are build leftovers and are ignored by git.
 | `island/pvstate.c/.h` | **the hand-off between the worker thread and the UI - pure C, no Windows** |
 | `island/menu.c` | the right-click menu: what is in it, what is greyed out |
 | `island/draw.c` | every pixel: the rounded box, the panel words, the card, the menu |
+| `island/gesture.c` / `island/gesture.h` | **the drag gesture and the island's open/close rules - pure C, no Windows** |
+| `island/oledrag.c` | dragging a file OUT: the OLE data object, the drop source, the drag image, the drag thread |
 | `island/ARCHITECTURE.md` | how the pieces fit together, and what is honestly messy |
 | `island/fonts/` | Inter (Regular / Medium / SemiBold) + its OFL licence |
 | `island/tests/` | the Linux harness: `extend.py` (rebuilds `test.c` from the real sources) and `run.sh` |
@@ -161,6 +171,25 @@ Each of these cost a version. They are all still true.
 9. **The cache slot that is on screen is never recycled**, and a result whose generation is stale
    is dropped - otherwise a late picture lands on the wrong file.
 10. **`preview_kind_of()` matches the extension**, so `my.txt.bak` is not a text file.
+11. **`DoDragDrop()` blocks** until the drop is over. The drag therefore runs on its **own thread**
+    (`oledrag.c`), with its own `OleInitialize()` - the island has to keep drawing while you carry a
+    file around the screen. The UI thread only starts it and polls for the result.
+12. **The OLE objects are hand-written vtables in C** (`IDataObject`, `IDropSource`,
+    `IEnumFORMATETC`). Every method has to match the SDK's signature exactly, and the query-interface
+    functions have to hand out the right face of the object.
+13. **The drag image is set through the shell's helper**: `CoCreateInstance(CLSID_DragDropHelper)` and
+    `IDragSourceHelper::InitializeFromBitmap()` with a 32bpp **straight** (not premultiplied) alpha
+    bitmap. mingw's `shobjidl.h` has the GUIDs but the program writes them out itself - no `-luuid`.
+14. **The island never hides.** v2.4 hid it and the user was right to call that broken. The pill is
+    always on screen; it only dims (island_bright multiplies the alpha of every pixel it draws). The
+    **panel** closing on hover-out is the useful half of that idea, and it was already there in v2.3.
+15. **near and far are Windows macros** (they expand to nothing). Do not use them as variable names.
+16. **The window has to be SHOWN.** v2.5 dropped the `ShowWindow()` call at startup and the
+    island ran, drew every frame, and was never seen. `island/tests/extend.py` now refuses to build if
+    `island.c` has no `ShowWindow(win, SW_SHOWNOACTIVATE)` in it.
+17. **The timer keeps running while the window is hidden**, so the island can still watch the cursor
+    (`GetCursorPos` every frame) and come back. The island can never be lost: it also opens wherever the
+    pointer is over the pill.
 
 **And about the environment:**
 
@@ -176,12 +205,17 @@ Each of these cost a version. They are all still true.
 
 ## 8. Where we are now
 
-- **The island is at v2.3** (the panel footer shows the version). Its files are in the user's
+- **The island is at v2.5.2** (the panel footer shows the version). Its files are in the user's
   `~/tinyos/island/`.
-- **v2.3's preview fix is not verified on Windows yet.** The sandbox can prove the logic (368
-  checks, plus a replay of the exact race that broke v2.2), but the pixels, the worker's feel,
-  the clipboard, the Recycle Bin, the screenshot and the focus are the user's to check. The list
-  is `CHECKLIST.md` (C1-C12).
+- **v2.5.2 is not verified on Windows yet.** The sandbox can prove the logic (422 checks) and
+  that it builds clean, but the drag itself, the drag image, the fade and the focus are the
+  user's to check. The list is `CHECKLIST.md` (N1-N12).
+- **The island is always on screen** (v2.5). It dims to a third after 3 seconds with the pointer
+  away, and lights up again when you come back or when the pointer rests in the top 12 px in the
+  middle 560 px. It says hello when it starts, so it is never just "not there".
+- **v2.3's preview fix is still not verified on Windows either.** The sandbox can prove the logic
+  (plus a replay of the exact race that broke v2.2), but the pixels, the worker's feel, the
+  clipboard, the Recycle Bin, the screenshot and the focus are the user's to check.
 - The OS works in RISC-V, x86_64 and hosted mode. The `race/` speed test runs on a real Linux
   kernel.
 - Open ideas, in the order they were mentioned:
@@ -205,6 +239,11 @@ Each of these cost a version. They are all still true.
 | v2.1 | the menu drawn properly, the card beside the pointer, Quit in the menu |
 | v2.2 | the split into files, the preview moved to a background thread - **and the preview broke** |
 | **v2.3** | **the preview card is back, one worker thread, one decode per file, the card shows its name while it loads** |
+| **v2.4** | **drag a file out of the island (OLE, copy only), and the island fades away when you leave it** |
+| **v2.4.1** | the island says hello when it starts, so it is never just "not there" |
+| **v2.5** | **the island stays and dims instead of vanishing** - the user called v2.4's hiding broken |
+| **v2.5.1** | **starting it again replaces the running one** - the old copy used to leave quietly and the island looked dead |
+| **v2.5.2** | **the window is shown at startup** - v2.5 ran and drew into a window nobody could see |
 
 ---
 

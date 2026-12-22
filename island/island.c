@@ -61,6 +61,14 @@ unsigned char sel[SECTIONS][KEEP];  // 1 = this file is picked
 int sel_count = 0;
 int sel_last_s = -1, sel_last_row = -1;   // the last row you clicked (Shift+click counts from here)
 
+// ---------- the island's own life, and the drag ----------
+Island island;                       // lit, or dimmed because you are away
+float island_bright = 1.0f;          // what the drawer paints with
+int drag_active = 0;                 // a file is on its way out of the island
+wchar_t drag_name[128];              // what is being dragged
+static Gesture gesture;              // press a row and move = a drag
+static wchar_t press_path[MAX_PATH * 2 + 2];   // the file the press happened on, kept as it was
+
 // ---------- the app_cable to maddis-os ----------
 static SOCKET sock = INVALID_SOCKET;
 int connected = 0, connecting = 0, wait_ticks = 0;
@@ -276,10 +284,15 @@ static void app_tick(void) {
     // where is the mouse? (we ask, instead of waiting to be told, so it also works while you drag a file over the island)
     POINT cur;
     GetCursorPos(&cur);
-    mouse_x = cur.x - win_x; mouse_y = cur.y - win_y;
+    int wx = cur.x - win_x, wy = cur.y - win_y;       // the pointer, in our own pixels
+    mouse_x = wx; mouse_y = wy;
     Hit under = panel_hit_test(mouse_x, mouse_y);
     int on_menu = menu_open && mouse_x >= menu_x && mouse_x < menu_x + MENU_W
                                && mouse_y >= menu_y && mouse_y < menu_y + MENU_H;   // the menu is part of the island too
+    // the card sits beside the pointer, outside the panel - it is part of the island too
+    int on_card = preview_fade > 0.01f && pv_cur
+                  && wx >= pv_x - 4 && wx < pv_x + PREVIEW + 4
+                  && wy >= pv_y - 4 && wy < pv_y + PREVIEW + 4;
     if (under.kind == HIT_NONE && !on_menu) {
         if (menu_open) menu_close();                                  // the mouse left everything: the menu goes first
         mouse_x = mouse_y = -1;
@@ -292,6 +305,41 @@ static void app_tick(void) {
     if (open && clock_t_ >= scan_at) { panel_rescan(); scan_at = clock_t_ + RESCAN_SECONDS; }
     panel_goal = open ? panel_full_h() : 0;
     app_set_goal();
+
+    // ---------- the island itself: it stays, but it goes quiet when you are away ----------
+    float icx = W / 2.0f;
+    int close_by = (wx >= icx - pill_w / 2 - 26 && wx <= icx + pill_w / 2 + 26 &&
+                    wy >= TOP - 26 && wy <= TOP + pill_h + 26);        // you are right next to it
+    int hot = isl_hot(cur.x, cur.y, screen_w);                       // the pointer is at the top of the screen
+    int over = (under.kind != HIT_NONE || on_menu || on_card || close_by);
+    int hold = drag_active || menu_open || big;                     // something must keep it lit
+    isl_update(&island, over, hot, hold, clock_t_);
+    isl_tick(&island, 0.016f);
+    island_bright = island.bright;
+
+    // ---------- the drag: press a file row, move, and the file lifts off ----------
+    if (gesture.armed && !drag_active && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+        int ps = -1, pr = -1;
+        if (gr_move(&gesture, cur.x, cur.y) && gr_payload(&gesture, &ps, &pr) && ps >= 0 && pr >= 0) {
+            wchar_t path[MAX_PATH * 2 + 2];
+            wcsncpy(path, press_path, MAX_PATH * 2 + 1);           // the file the press happened on
+            path[MAX_PATH * 2 + 1] = 0;
+            if (oledrag_start(path)) {
+                const wchar_t *base = wcsrchr(path, L'\\');
+                drag_active = 1;
+                wcsncpy(drag_name, base ? base + 1 : path, 127);
+                drag_name[127] = 0;
+            } else app_status(L"could not start the drag");
+        }
+    }
+    if (drag_active) {
+        int dropped = 0;
+        if (oledrag_poll(&dropped)) {
+            drag_active = 0;
+            gr_release(&gesture);                          // the drag is over: the gesture is done too
+            app_status(dropped ? L"copied" : L"drag cancelled");
+        }
+    }
     if (open) app_spring(&panel_h, &panel_speed, panel_goal);              // opening keeps its little bounce
     else {                                                             // closing: a calm ease, no snap
         panel_speed = 0;
@@ -377,11 +425,18 @@ static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (ctrl) panel_select_toggle(hit.section, hit.row);
             else if (shift && sel_last_s == hit.section && sel_last_row >= 0) panel_select_range(hit.section, sel_last_row, hit.row);
             else panel_select_only(hit.section, hit.row);
+            POINT pc; GetCursorPos(&pc);
+            gr_press(&gesture, pc.x, pc.y, hit.section, hit.row);   // a press that moves is a drag
+            panel_file_path(hit.section, hit.row, press_path);      // and the file it was, as it was then
         }
         else if (hit.kind == HIT_PREV) panel_turn_page(hit.section, -1);
         else if (hit.kind == HIT_NEXT) panel_turn_page(hit.section, +1);
         else if (hit.kind == HIT_PILL && line_count) { if (big) big = 0; else app_open_for_a_while(); }   // nothing to show yet: stay small
         else if (hit.kind == HIT_PANEL) panel_select_clear();            // the empty parts of the panel clear the selection
+        return 0;
+    }
+    case WM_LBUTTONUP: {                                       // the button came up: a click, not a drag
+        gr_release(&gesture);
         return 0;
     }
     case WM_LBUTTONDBLCLK: {                                    // double-click = open
@@ -432,14 +487,48 @@ static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp == VK_PRIOR || wp == VK_LEFT) panel_turn_page(s, -1);   // PageUp / Left = newer page
         return 0;
     }
-    case WM_DESTROY:     if (wheel_hook) UnhookWindowsHookEx(wheel_hook); PostQuitMessage(0); return 0;
+    case WM_DESTROY:     if (wheel_hook) UnhookWindowsHookEx(wheel_hook);
+                        oledrag_shutdown();                           // a drag that is still running has to end first
+                        PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
 
+// find another island, and (if asked) ask it to close
+static HWND g_island_hwnd = NULL;
+static BOOL CALLBACK island_enum(HWND h, LPARAM close_it) {
+    WCHAR cls[64];
+    if (GetClassNameW(h, cls, 64) && wcscmp(cls, L"hellow_meow_island") == 0) {
+        g_island_hwnd = h;
+        if (close_it) PostMessageW(h, WM_CLOSE, 0, 0);
+        return FALSE;                                // one is enough
+    }
+    return TRUE;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     (void)prev; (void)cmd; (void)show;
-    // only one pill at a time: if one is already open, this copy quietly leaves
+    // Only one pill at a time. If one is already open, THIS copy takes its place:
+    // the old one is asked to close and we wait for it to go.
+    // (Before this, the new copy left quietly at the mutex and the island looked
+    //  like it had never started - the old one was still running, but invisible.)
+    g_island_hwnd = NULL;
+    EnumWindows(island_enum, 1);                     // ask any old island to close
+    if (g_island_hwnd) {
+        for (int i = 0; i < 40; i++) {               // up to 2 s for it to go
+            Sleep(50);
+            g_island_hwnd = NULL;
+            EnumWindows(island_enum, 0);
+            if (!g_island_hwnd) break;
+        }
+    }
+    for (int i = 0; i < 40; i++) {                   // and for the mutex to be free
+        HANDLE m = CreateMutexW(NULL, FALSE, L"maddis_island_only_one");
+        BOOL taken = (GetLastError() == ERROR_ALREADY_EXISTS);
+        CloseHandle(m);
+        if (!taken) break;
+        Sleep(50);
+    }
     CreateMutexW(NULL, FALSE, L"maddis_island_only_one");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     SetProcessDPIAware();                                                // sharp on high-res screens
@@ -510,14 +599,18 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     panel_find_folder(2, &id_profile,     L"");
 
     app_load_icon();                                                         // dot.png next to island.exe, if there is one
+    isl_init(&island);                                                       // it starts lit
+    gr_init(&gesture);
+    app_show_message("v2.5 - press a file row and drag it out");           // and it says hello, so it is never just there
     app_set_goal();
     draw_frame();
-    ShowWindow(win, SW_SHOWNOACTIVATE);
-    SetTimer(win, 1, 16, NULL);                                          // about 60 frames a second
+    ShowWindow(win, SW_SHOWNOACTIVATE);                                  // AND IT IS SHOWN - a window that is never
+    SetTimer(win, 1, 16, NULL);                                          // shown runs, but nobody ever sees it
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
     app_disconnect();
+    oledrag_shutdown();                                                  // a drag that is still running
     preview_shutdown();                                                  // stop the preview thread
     WSACleanup();
     return 0;

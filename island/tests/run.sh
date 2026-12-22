@@ -13,5 +13,5 @@ set -e
 cd "$(dirname "$0")"
 
 python3 extend.py                                    # rebuild test.c from the real sources
-gcc -O1 -w -I.. -o test test.c ../pvstate.c          # pvstate.c is compiled as the real file
+gcc -O1 -w -I.. -o test test.c ../pvstate.c ../gesture.c   # these two are compiled as the REAL files
 ./test

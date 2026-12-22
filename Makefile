@@ -68,8 +68,8 @@ host: maddis
 host-win: maddis.exe
 
 # ---------- the island (a Windows program, built from Ubuntu) ----------
-island/island.exe: island/island.c island/panel.c island/actions.c island/preview.c island/pvstate.c island/menu.c island/draw.c island/island.h island/pvstate.h
-> x86_64-w64-mingw32-gcc -O2 -s island/island.c island/panel.c island/actions.c island/preview.c island/pvstate.c island/menu.c island/draw.c -o island/island.exe -mwindows -lgdi32 -lws2_32 -lgdiplus -lshell32 -lole32
+island/island.exe: island/island.c island/panel.c island/actions.c island/preview.c island/pvstate.c island/menu.c island/draw.c island/oledrag.c island/gesture.c island/island.h island/pvstate.h island/gesture.h
+> x86_64-w64-mingw32-gcc -O2 -s island/island.c island/panel.c island/actions.c island/preview.c island/pvstate.c island/menu.c island/draw.c island/oledrag.c island/gesture.c -o island/island.exe -mwindows -lgdi32 -lws2_32 -lgdiplus -lshell32 -lole32
 
 island: island/island.exe
 
