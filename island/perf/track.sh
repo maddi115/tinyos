@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# island/perf/track.sh - the island's performance tracker.
+# island/perf/track.sh - the island's performance tracker (v1.1).
 #
-# Run it in WSL (Ubuntu). It looks at island.exe running on Windows from the
-# outside and prints one plain block you can copy straight back to me.
+# Run it in WSL (Ubuntu). It measures island.exe running on Windows from the
+# outside and prints one plain block you can copy straight back.
 #
 #   ./track.sh                    measure now
 #   ./track.sh --label before     label the report
 #   ./track.sh --save             also write it to island/perf/reports/
 #   ./track.sh --baseline         measure with the island, then without it,
-#                                 then start it again: "what does it cost my machine"
+#                                 then start it again: "what does it cost my machine?"
 #   ./track.sh --seconds 10       longer sample (default 5)
 #   ./track.sh --compare a.txt b.txt   compare two saved reports
+#   ./track.sh --selftest         print the Windows commands it would run
 #
-# It needs no extra tools: tasklist.exe comes with Windows, and PowerShell is
-# used for the thread/handle count when it can be found (otherwise those two
-# numbers are simply left out).
+# Two sides are measured, because they are two different machines:
+#   * the Windows side  - island.exe's own CPU, and the Windows CPU load
+#   * the WSL side      - the WSL virtual machine's CPU (that is NOT the
+#                         Windows machine, so it is only a hint)
 
 set -u
 
@@ -35,10 +37,12 @@ while [ $# -gt 0 ]; do
     --save) SAVE=1; shift ;;
     --baseline) BASELINE=1; shift ;;
     --compare) COMPARE_A="$1"; COMPARE_B="${2:-}"; shift 2 ;;
-    --help|-h) sed -n '2,20p' "$0" | sed 's/^# //'; exit 0 ;;
+    --selftest) SELFTEST=1; shift ;;
+    --help|-h) sed -n '2,22p' "$0" | sed 's/^# //'; exit 0 ;;
     *) echo "unknown option: $1 (try --help)"; exit 2 ;;
   esac
 done
+SELFTEST="${SELFTEST:-0}"
 
 # ---------- where are the Windows tools? (never rely on them being on PATH) ----------
 find_win() {
@@ -51,6 +55,11 @@ TASKLIST="$(find_win /mnt/c/Windows/System32/tasklist.exe /mnt/c/Windows/SysWOW6
 TASKKILL="$(find_win /mnt/c/Windows/System32/taskkill.exe /mnt/c/Windows/SysWOW64/taskkill.exe)"
 POWERSHELL="$(find_win /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe /mnt/c/Windows/System32/powershell.exe)"
 
+# The PowerShell commands. They are in SINGLE quotes on purpose: bash must not
+# touch the $ inside them. (v1.0 got this wrong and printed "p: unbound variable".)
+PS_ISLAND='$p=Get-Process -Name island -ErrorAction SilentlyContinue|Select-Object -First 1; if($p){Write-Output ($p.Threads.Count.ToString()+"|"+$p.Handles.ToString()+"|"+[int]($p.WorkingSet64/1024)+"|"+$env:NUMBER_OF_PROCESSORS)}'
+PS_LOAD='$c=Get-CimInstance Win32_Processor|Measure-Object -Property LoadPercentage -Average; Write-Output ([math]::Round($c.Average,1))'
+
 # ---------- small helpers ----------
 now_stamp() { date +%Y-%m-%d_%H%M; }
 now_readable() { date '+%Y-%m-%d %H:%M:%S'; }
@@ -60,13 +69,26 @@ system_cpu_snapshot() {
   awk '/^cpu /{t=0;i=0; for(n=2;n<=NF;n++){t+=$n; if(n==4||n==5) i+=$n} print t, i}' /proc/stat
 }
 
-system_cpu_pct() {
+wsl_cpu_pct() {
   local a b t1 i1 t2 i2 dt di
   a="$(system_cpu_snapshot)"; sleep "$1"; b="$(system_cpu_snapshot)"
   t1="${a%% *}"; i1="${a##* }"; t2="${b%% *}"; i2="${b##* }"
   dt=$((t2-t1)); di=$((i2-i1))
   [ "$dt" -le 0 ] && { echo 0; return; }
   awk -v dt="$dt" -v di="$di" 'BEGIN{p=(dt-di)*100.0/dt; printf "%.1f", p}'
+}
+
+# the Windows machine's own CPU load, in percent (this is the number that says
+# "the whole machine lags")
+win_cpu_pct() {
+  [ -n "$POWERSHELL" ] || return 1
+  local n=3 s=0 v i
+  for i in $(seq 1 "$n"); do
+    v="$("$POWERSHELL" -NoProfile -Command "$PS_LOAD" 2>/dev/null | tr -d '\r' | grep -E '^[0-9]+(\.[0-9]+)?$' | head -1)"
+    [ -n "$v" ] && s="$(awk -v a="$s" -v b="$v" 'BEGIN{print a+b}')"
+    [ "$i" -lt "$n" ] && sleep 1
+  done
+  awk -v s="$s" -v n="$n" 'BEGIN{if(n>0) printf "%.1f", s/n; else print ""}'
 }
 
 island_row() {
@@ -80,14 +102,31 @@ island_rss_kb(){ island_row | awk -F'","' '{gsub(/"/,"",$5); gsub(/[^0-9]/,"",$5
 island_cpu_s() {
   island_row | awk -F'","' '{gsub(/"/,"",$8); split($8,a,":"); print a[1]*3600+a[2]*60+a[3]}'
 }
-# one PowerShell call for all three numbers (calling Windows from WSL is slow,
-# so it is done once, not three times)
+island_raw()   { island_row; }
+
+# one PowerShell call for threads | handles | rss KB | windows cores
 island_ps() {
   [ -n "$POWERSHELL" ] || return 1
-  "$POWERSHELL" -NoProfile -Command \
-    "$p = Get-Process -Name island -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { '{0}|{1}|{2}' -f $p.Threads.Count, $p.Handles, [int]($p.WorkingSet64/1024) }" \
-    2>/dev/null | tr -d '\r' | grep -E '^[0-9]+\|[0-9]+\|[0-9]+$' | head -1
+  "$POWERSHELL" -NoProfile -Command "$PS_ISLAND" 2>/dev/null \
+    | tr -d '\r' | grep -E '^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$' | head -1
 }
+
+# how long does a call into Windows take? (a Windows-side "is the machine busy" probe)
+win_latency() {
+  [ -n "$TASKLIST" ] || { echo "0 0 0 0"; return; }
+  local i t0 t1 out=""
+  for i in 1 2 3 4 5 6 7 8; do
+    t0="$(ms_now)"
+    "$TASKLIST" /FI "IMAGENAME eq island.exe" /FO CSV /NH >/dev/null 2>&1
+    t1="$(ms_now)"
+    out="$out $((t1-t0))"
+  done
+  echo "$out" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -n | awk '
+    {a[NR]=$1}
+    END{if(NR==0){print "0 0 0 0"; exit}
+         printf "%d %d %d %d", a[int((NR-1)*0.5)+1], a[int((NR-1)*0.95)+1], a[NR], NR}'
+}
+
 jitter() {
   local n=60 i t0 t1 out=""
   for i in $(seq 1 "$n"); do
@@ -96,26 +135,28 @@ jitter() {
   done
   echo "$out" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -n | awk '
     {a[NR]=$1}
-    END{
-      if(NR==0){print "0 0 0 0"; exit}
-      printf "%d %d %d %d", a[int((NR-1)*0.50)+1], a[int((NR-1)*0.95)+1], a[NR], NR
-    }'
+    END{if(NR==0){print "0 0 0 0"; exit}
+         printf "%d %d %d %d", a[int((NR-1)*0.5)+1], a[int((NR-1)*0.95)+1], a[NR], NR}'
 }
 
 machine_line() {
-  local ncpu mem
+  local ncpu mem wincpu
   ncpu="$(nproc 2>/dev/null || echo '?')"
   mem="$(awk '/MemAvailable/{printf "%.1f GB", $2/1048576}' /proc/meminfo 2>/dev/null)"
-  echo "$ncpu vCPU, load $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null), mem avail $mem"
+  wincpu="${WIN_CORES:-?}"
+  echo "$ncpu vCPU (wsl), windows cores $wincpu, load $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null), mem avail $mem"
 }
 
 measure() {
-  SYS_CPU="$(system_cpu_pct "$SAMPLE")"
+  WSL_CPU="$(wsl_cpu_pct "$SAMPLE")"
+  WIN_CPU="$(win_cpu_pct || true)"
   ISL_PID="$(island_pid)"
   ISL_RSS="$(island_rss_kb)"
+  ISL_RAW="$(island_raw)"
   PS_LINE="$(island_ps || true)"
   ISL_TH="${PS_LINE%%|*}"
   ISL_HS="$(echo "$PS_LINE" | cut -d'|' -f2)"
+  WIN_CORES="$(echo "$PS_LINE" | cut -d'|' -f4)"
   [ -n "$PS_LINE" ] && [ -z "$ISL_RSS" ] && ISL_RSS="$(echo "$PS_LINE" | cut -d'|' -f3)"
   local c0 c1
   c0="$(island_cpu_s)"
@@ -127,6 +168,7 @@ measure() {
     ISL_CPU="0.0"
   fi
   JIT="$(jitter)"
+  WINLAT="$(win_latency)"
 }
 
 frame_stats() {
@@ -140,23 +182,26 @@ frame_stats() {
 
 print_report() {
   local label="$1" note="$2" th hs
-  th="${ISL_TH:-?}"; hs="${ISL_HS:-?}"
-  [ -z "$ISL_TH" ] && th="?"; [ -z "$ISL_HS" ] && hs="?"
+  th="${ISL_TH:-}"; hs="${ISL_HS:-}"
+  [ -z "$th" ] && th="?"; [ -z "$hs" ] && hs="?"
   echo "=== island perf report ==="
   echo "label              : $label"
   echo "when               : $(now_readable)"
   echo "machine            : $(machine_line)"
   if [ -n "$ISL_PID" ]; then
     echo "island.exe         : pid $ISL_PID, cpu $ISL_CPU% of one core ($SAMPLE s sample)"
-    echo "                     rss $(awk -v k="$ISL_RSS" 'BEGIN{printf "%.1f MB", k/1024}'), threads $th, handles $hs"
+    echo "                     rss $(awk -v k="${ISL_RSS:-0}" 'BEGIN{printf "%.1f MB", k/1024}'), threads $th, handles $hs"
   else
     echo "island.exe         : not running (no Windows island found from here)"
   fi
-  echo "system cpu         : $SYS_CPU% busy during the sample"
+  echo "windows cpu load   : ${WIN_CPU:-?}% (the whole Windows machine)"
+  echo "wsl vm cpu         : ${WSL_CPU:-?}% (the Linux VM only - not your machine)"
   [ -n "$note" ] && echo "$note"
-  echo "timer jitter       : $(echo "$JIT" | awk '{printf "%s ms p50 / %s ms p95 / %s ms max (%s samples)", $1,$2,$3,$4}')"
+  echo "windows call time  : $(echo "$WINLAT" | awk '{printf "%s ms p50 / %s ms p95 / %s ms max (%s calls)", $1,$2,$3,$4}')"
+  echo "wsl timer jitter   : $(echo "$JIT" | awk '{printf "%s ms p50 / %s ms p95 / %s ms max (%s samples)", $1,$2,$3,$4}')"
   echo "frame stats        :"
   frame_stats
+  echo "tasklist raw       : ${ISL_RAW:-none}"
   echo "=== end ==="
 }
 
@@ -173,33 +218,44 @@ compare_reports() {
   echo "=== island perf compare ==="
   echo "A: $COMPARE_A"
   echo "B: $COMPARE_B"
-  paste <(grep -E '^(label|island.exe|system cpu|timer jitter)' "$COMPARE_A" | sed 's/ *: */: /') \
-        <(grep -E '^(label|island.exe|system cpu|timer jitter)' "$COMPARE_B" | sed 's/ *: */: /') \
-    | awk -F'\t' '{printf "%-30s | %-32s | %s\n", $1, $2, $4}'
+  paste <(grep -E '^(label|island.exe|windows cpu|wsl vm|timer jitter|call time)' "$COMPARE_A" | sed 's/ *: */: /') \
+        <(grep -E '^(label|island.exe|windows cpu|wsl vm|timer jitter|call time)' "$COMPARE_B" | sed 's/ *: */: /') \
+    | awk -F'\t' '{printf "%-24s | %-30s | %s\n", $1, $2, $4}'
   echo "=== end ==="
 }
+
+if [ "$SELFTEST" = "1" ]; then
+  echo "tasklist : ${TASKLIST:-not found}"
+  echo "taskkill : ${TASKKILL:-not found}"
+  echo "powershell: ${POWERSHELL:-not found}"
+  echo "ps island command:"
+  echo "  $PS_ISLAND"
+  echo "ps load command:"
+  echo "  $PS_LOAD"
+  exit 0
+fi
 
 if [ -n "$COMPARE_A" ]; then compare_reports; exit 0; fi
 
 if [ "$BASELINE" -eq 1 ]; then
   echo "(measuring with the island, then without it, then starting it again)"
   measure
-  WITH="$SYS_CPU"; WITH_ISL="$ISL_CPU"
+  WITH="$WIN_CPU"; WITH_WSL="$WSL_CPU"; WITH_ISL="$ISL_CPU"
   if [ -n "$TASKKILL" ] && [ -n "$(island_pid)" ]; then
     "$TASKKILL" /F /IM island.exe >/dev/null 2>&1 || true
-    sleep 2
+    sleep 3
   fi
   measure
-  WITHOUT="$SYS_CPU"
+  WITHOUT="$WIN_CPU"; WITHOUT_WSL="$WSL_CPU"
   if [ -n "$TASKKILL" ]; then
     "$TASKKILL" /F /IM island.exe >/dev/null 2>&1 || true
     sleep 1
     /mnt/c/Windows/System32/cmd.exe /C start "" "C:\maddis\island.exe" >/dev/null 2>&1 || true
-    sleep 2
+    sleep 3
   fi
-  DELTA="$(awk -v a="$WITH" -v b="$WITHOUT" 'BEGIN{d=a-b; if(d<0)d=0; printf "%.1f", d}')"
-  print_report "baseline comparison" "system cpu without the island : $WITHOUT%   -> the island costs $DELTA% of the machine"
-  print_report "baseline comparison (island running)" "system cpu with the island    : $WITH% (the island itself $WITH_ISL% of one core)"
+  DELTA="$(awk -v a="$WITH" -v b="$WITHOUT" 'BEGIN{d=a-b; printf "%.1f", d}')"
+  print_report "baseline comparison (island running)" "windows cpu with the island    : $WITH%  (the island itself $WITH_ISL% of one core)"
+  print_report "baseline comparison (island stopped)" "windows cpu without the island : $WITHOUT%  ->  the island costs $DELTA% of your machine"
 else
   measure
   if [ "$SAVE" -eq 1 ]; then

@@ -23,7 +23,7 @@ the code.
 
 | file | what it is |
 |---|---|
-| `track.sh` | **the performance tracker.** Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me. |
+| `track.sh` | **the performance tracker** (v1.1). Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me. |
 | `bench.c` | the pixel pass from `draw.c`, on its own, so the cost of our own drawing can be measured without Windows. This is where "4.25 ms per frame with the panel open" came from. |
 | `reports/` | the measurements you save (`./track.sh --save`). Every v3 change gets a "before" and an "after" report here. |
 
@@ -39,6 +39,7 @@ cd ~/tinyos/island/perf
                                #   "what does the island cost my machine?"
 ./track.sh --compare reports/before-A1-*.txt reports/after-A1-*.txt
 ./track.sh --seconds 10        # a longer sample
+./track.sh --selftest          # print the Windows commands it would run
 ```
 
 It prints a plain block like this:
@@ -47,13 +48,16 @@ It prints a plain block like this:
 === island perf report ===
 label              : after-A1
 when               : 2026-12-22 19:40:12
-machine            : 8 vCPU, load 0.42 0.38 0.31, mem avail 9.1 GB
+machine            : 8 vCPU (wsl), windows cores 8, load 0.42 0.38 0.31, mem avail 9.1 GB
 island.exe         : pid 8640, cpu 4.9% of one core (5 s sample)
                      rss 14.2 MB, threads 3, handles 88
-system cpu         : 11.3% busy during the sample
-timer jitter       : 17 ms p50 / 19 ms p95 / 41 ms max (60 samples)
+windows cpu load   : 11.3% (the whole Windows machine)
+wsl vm cpu         : 2.1% (the Linux VM only - not your machine)
+windows call time  : 130 ms p50 / 190 ms p95 / 240 ms max (8 calls)
+wsl timer jitter   : 17 ms p50 / 19 ms p95 / 41 ms max (60 samples)
 frame stats        :
                  (none yet - the v3 HUD lands in Stage A)
+tasklist raw       : "island.exe","8640","Console","1","14,080 K","Running","maddi","0:00:12","N/A"
 === end ===
 ```
 
@@ -64,11 +68,35 @@ What each line means:
 
 | line | what it tells us |
 |---|---|
-| `cpu ...% of one core` | what the island itself burns, sampled over the window |
+| `cpu ...% of one core` | what the island itself burns, sampled over the window (the number that matters most) |
 | `rss / threads / handles` | the memory and the kernel objects it holds |
-| `system cpu` | how busy the whole machine was while the island ran |
-| `timer jitter` | how late a 16.7 ms sleep comes back - the judder proxy. A busy island makes this number grow. |
+| `windows cpu load` | **the whole Windows machine's** CPU - the "it slows down my PC" number |
+| `wsl vm cpu` | the Linux virtual machine's CPU. That is *not* your machine; it is only a hint. |
+| `windows call time` | how long a call into Windows takes - a Windows-side "is the machine busy" probe |
+| `wsl timer jitter` | how late a 16.7 ms sleep comes back - the judder proxy |
 | `frame stats` | the island's own frame numbers, once Stage A's HUD writes them to `C:\maddis\island-perf.txt` |
+| `tasklist raw` | the raw Windows line the numbers came from - so a wrong number can be spotted |
+
+`--selftest` prints the Windows commands the script runs, so they can be checked
+by eye.
+
+### v1.1 - what changed and why
+
+The first run on the user's machine printed `p: unbound variable` and left the
+thread/handle counts empty: the PowerShell command had a `$p` in it, and bash
+expanded it before PowerShell ever saw it. **The lesson:** a script that only ever
+runs on my sandbox is a script that has never been run. The PowerShell commands now
+live in single quotes (bash cannot touch them), `--selftest` prints them so they can
+be checked by eye, and the report keeps the raw tasklist line so a wrong number can
+be traced back to where it came from.
+
+The first run also added the **Windows-side** CPU load: the old "system cpu" line
+was measuring the WSL virtual machine, which is not the Windows machine the island
+runs on. It now reports both, clearly labelled.
+
+**And the first run found the reason you felt the slowdown: the island was using
+100 % of one core, continuously.** A 60 fps timer that redraws and re-uploads the
+whole window does exactly that. That is the number v3 has to bring down.
 
 ## Where each v3 item will live
 

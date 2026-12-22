@@ -1,11 +1,14 @@
 === island perf report ===
 label              : sample (an example, not a measurement of your machine)
 when               : 2026-12-22 19:40:12
-machine            : 8 vCPU, load 0.42 0.38 0.31, mem avail 9.1 GB
+machine            : 8 vCPU (wsl), windows cores 8, load 0.42 0.38 0.31, mem avail 9.1 GB
 island.exe         : pid 8640, cpu 4.9% of one core (5 s sample)
                      rss 14.2 MB, threads 3, handles 88
-system cpu         : 11.3% busy during the sample
-timer jitter       : 17 ms p50 / 19 ms p95 / 41 ms max (60 samples)
+windows cpu load   : 11.3% (the whole Windows machine)
+wsl vm cpu         : 2.1% (the Linux VM only - not your machine)
+windows call time  : 130 ms p50 / 190 ms p95 / 240 ms max (8 calls)
+wsl timer jitter   : 17 ms p50 / 19 ms p95 / 41 ms max (60 samples)
 frame stats        :
                  (none yet - the v3 HUD lands in Stage A)
+tasklist raw       : "island.exe","8640","Console","1","14,080 K","Running","maddi","0:00:12","N/A"
 === end ===
