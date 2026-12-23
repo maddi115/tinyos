@@ -23,7 +23,7 @@ static void menu_place(int mx, int my) {                    // at the pointer, n
     if (y < TOP + 2) y = TOP + 2;
     menu_x = x; menu_y = y;
 }
-void menu_close(void) { menu_open = 0; menu_hover = -1; }
+void menu_close(void) { menu_open = 0; menu_hover = -1; app_content_changed(); }
 
 void menu_run(int item, int s) {                     // the same actions the keyboard does
     switch (item) {
@@ -41,4 +41,5 @@ void menu_open_at(int mx, int my) {
     menu_open = 1;
     menu_hover = -1;
     menu_paste_ok = actions_clipboard_has();
+    app_content_changed();
 }

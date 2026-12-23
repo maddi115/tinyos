@@ -24,6 +24,8 @@
 // Build (in Ubuntu):  make island      (six files, one command)
 
 #include "island.h"
+#include <stdio.h>
+#include <psapi.h>                 // how much memory we use (the function itself is in kernel32)
 
 
 HWND win;
@@ -32,13 +34,39 @@ unsigned *px;             // the pixels we draw_frame: 0xAARRGGBB
 HFONT font, mono, font_row, font_head, font_foot;   // message, ASCII art, file rows, headers, footer
 HFONT font_pv, font_badge;                          // the preview's text, the count badges
 int H = 180;              // canvas height: grows to fit the panel (worked out at startup)
-static int win_x, win_y;         // where the window sits on the screen
+int win_x, win_y;                 // where the window sits on the screen
 int screen_w, screen_h;          // the screen's size in pixels
 int rows_per_page = PER_PAGE;   // fewer on a short screen, so the home folder is never cut off
 
 // the pill's size right now, where it wants to be, and how fast it's moving
 float pill_w = 36, pill_h = 36, goal_w, goal_h, speed_w = 0, speed_h = 0;
 float text_fade = 0, clock_t_ = 0, msg_w = 290, msg_h = 46, close_at = 0;
+
+// ---------- v3: the real clock ----------
+// The island used to add a FAKE 16 ms to its clock on every tick. A tick that
+// actually took 40 ms still moved the clock by 16 ms, so every animation ran
+// in slow motion and the mouse felt laggy. Now the clock is real: everything
+// is driven by the time that actually passed, so the motion is the same at
+// 30, 60 or 144 Hz.
+float pulse_t_ = 0;            // the pulse's own clock - it stops when the island dims
+int frame_count = 0;
+float frame_ms = 0, upload_ms = 0;
+unsigned content_rev = 0;
+static double tick_last_ms = 0;
+
+// GetTickCount64 only moves every ~16 ms, which is a whole frame. This one is exact.
+double app_now_ms(void) {
+    static LARGE_INTEGER f;
+    LARGE_INTEGER t;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+
+// Every time something VISIBLE changes, this goes up. The idle detector
+// compares it with the revision of the last frame we drew: if they match,
+// the frame would look exactly the same, so we do not draw it at all.
+void app_content_changed(void) { content_rev++; }
 static int big = 0;                       // start small: nothing to show yet
 static wchar_t message[MAX_MSG + 1] = L"";
 wchar_t *lines[MAX_LINES];         // the message split into lines
@@ -76,6 +104,41 @@ static char inbuf[1024];
 static int inlen = 0;
 
 float app_clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// ---------- v3: the debug HUD (F3) ----------
+// It shows what the island is actually doing: how fast it is running, how
+// long our own drawing takes, and how much we hand over to Windows. While it
+// is on, the same numbers go to C:\\maddis\\island-frames.txt once a second.
+// (Only while it is on: writing a file every second for ever is not idle.)
+int hud_on = 0;
+int hud_fps = 0, hud_fps_count = 0;
+float hud_fps_time = 0;
+int upload_kb = 0, skipped_frames = 0;
+
+static void hud_write_file(void) {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(NULL, path, MAX_PATH);
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (slash) wcscpy(slash + 1, L"island-frames.txt");
+    FILE *f = NULL;
+    if (_wfopen_s(&f, path, L"w") != 0 || !f) return;
+    fwprintf(f, L"frames=%d fps=%d draw_ms=%.2f upload_ms=%.2f upload_kb=%d skipped=%d clock=%.2f\n",
+             frame_count, hud_fps, frame_ms, upload_ms, upload_kb, skipped_frames, clock_t_);
+    fclose(f);
+}
+
+static void hud_tick(float dt) {
+    static int last_count = 0;
+    hud_fps_count += frame_count - last_count;          // frames really drawn, not timer ticks
+    last_count = frame_count;
+    hud_fps_time += dt;
+    if (hud_fps_time >= 1.0f) {
+        hud_fps = (int)(hud_fps_count / hud_fps_time + 0.5f);
+        hud_fps_count = 0;
+        hud_fps_time = 0;
+        if (hud_on) { hud_write_file(); app_content_changed(); }
+    }
+}
 
 // ---------- Inter: if the font files are next to island.exe, use them ----------
 static int have_inter = 0;
@@ -135,6 +198,7 @@ static void app_load_icon(void) {
     GdipBitmapUnlockBits(img, &bits);
     GdipDisposeImage((GpImage *)img);
     have_icon = 1;
+    app_content_changed();                       // the picture changed
 }
 
 // read the picture at any position (smoothly blending the 4 nearest pixels)
@@ -163,6 +227,7 @@ static void app_open_for_a_while(void) { big = 1; close_at = clock_t_ + SHOW_SEC
 static void app_show_message(const char *text) {
     int n = MultiByteToWideChar(CP_UTF8, 0, text, -1, message, MAX_MSG);
     if (n <= 0) return;
+    app_content_changed();                      // the words on the island changed
     message[MAX_MSG] = 0;
     line_count = 0;
     wchar_t *p = message;
@@ -184,22 +249,23 @@ static void app_show_message(const char *text) {
     if (line_count > 1) { msg_w = app_clampf(widest + 46 + 30 + SHOT_W + 8, 160, MSG_MAX_W); msg_h = app_clampf(line_count * line_h + 26.0f, 46, MSG_MAX_H); }
     else                { msg_w = app_clampf(widest + 90 + SHOT_W + 8, 160, MSG_MAX_W);      msg_h = 46; }
     app_open_for_a_while();
-    speed_h += 7;                                // a little "pop" so you notice it
+    speed_h += 420;                               // a little "pop" so you notice it
     text_fade = 0;
 }
 
 static void app_disconnect(void) {
     if (sock != INVALID_SOCKET) closesocket(sock);
     sock = INVALID_SOCKET;
+    if (connected) app_content_changed();       // the dot changes colour
     connected = connecting = 0;
     wait_ticks = 60;                             // try again in about a second
     inlen = 0;
 }
 
 // called every frame: connect if we can, read any new lines
-static void app_cable(void) {
+static void app_cable(int ticks) {            // ticks = how many 1/60 s went by (the timer is slower while asleep)
     if (sock == INVALID_SOCKET) {
-        if (wait_ticks > 0) { wait_ticks--; return; }
+        if (wait_ticks > 0) { wait_ticks -= ticks; return; }
         sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (sock == INVALID_SOCKET) { wait_ticks = 60; return; }
         u_long nb = 1;
@@ -219,7 +285,8 @@ static void app_cable(void) {
         if (select(0, NULL, &wr, &ex, &now) > 0) {
             if (FD_ISSET(sock, &ex)) { app_disconnect(); return; }
             connecting = 0; connected = 1;
-        } else if (--wait_ticks <= 0) app_disconnect();
+            app_content_changed();               // the dot turns green
+        } else if ((wait_ticks -= ticks) <= 0) app_disconnect();
         return;
     }
     for (;;) {                                   // read whatever maddis-os sent
@@ -241,11 +308,41 @@ static void app_cable(void) {
     }
 }
 
-// move toward the goal like a app_spring (overshoots a little, then settles = the bounce)
-static void app_spring(float *now, float *speed, float goal) {
-    *speed += (goal - *now) * 0.16f;
-    *speed *= 0.70f;
-    *now += *speed;
+// ---------- v3: the springs and the fades follow the REAL time ----------
+// Every one of these used to move a fixed step on every tick, so the motion
+// depended on how fast the ticks came: the same island looked different at
+// 30 Hz and at 144 Hz. Now each step is scaled by how long the tick really
+// took, so the motion is the same everywhere. At 60 Hz every number below is
+// exactly what it was before.
+
+// a fade that moves 'rate' of the way per 1/60 s, whatever the real dt is
+static float app_fade(float cur, float want, float rate, float dt) {
+    cur += (want - cur) * (1.0f - (float)pow(1.0 - rate, dt * 60.0f));
+    return fabsf(want - cur) < 0.004f ? want : cur;      // arrived: really stop, so the island can rest
+}
+
+// Move toward the goal like a spring. This is the exact answer for a spring, not a step-by-step
+// guess, so the motion is the same curve at any frame rate.
+//   quick  = how fast it gets there      bounce = 1 none, 0.8 a touch
+// Speeds are in pixels per second.
+#define SPRING_QUICK 19.0f
+#define SPRING_BOUNCE 0.80f
+#define WM_ISLAND_DRAG  (WM_APP + 4)      // the tick -> the window: start carrying the file
+static void app_spring(float *now, float *speed, float goal, float quick, float bounce, float dt) {
+    float x = *now - goal, v = *speed, e;
+    if (bounce >= 1.0f) {
+        e = expf(-quick * dt);
+        float k = v + quick * x;
+        *now = goal + (x + k * dt) * e;
+        *speed = (v - quick * k * dt) * e;
+    } else {
+        float w = quick * sqrtf(1.0f - bounce * bounce), a = bounce * quick;
+        float k = (v + a * x) / w, c = cosf(w * dt), n = sinf(w * dt);
+        e = expf(-a * dt);
+        *now = goal + e * (x * c + k * n);
+        *speed = e * (v * c - (a * k + w * x) * n);
+    }
+    if (fabsf(goal - *now) < 0.1f && fabsf(*speed) < 4.0f) { *now = goal; *speed = 0; }   // arrived: really stop
 }
 
 // =====================================================================
@@ -273,11 +370,95 @@ static float pv_since = 0;                      // since when
 static int pv_loaded = 0;                       // have we tried to read it yet?
 Preview *pv_cur = NULL;                  // the preview being shown
 
-static void app_tick(void) {
-    clock_t_ += 0.016f;
-    app_cable();
-    app_spring(&pill_w, &speed_w, goal_w);
-    app_spring(&pill_h, &speed_h, goal_h);
+// v3: the timer runs at 16 ms while the island is doing something, and at
+// 120 ms while it is asleep. The island still wakes up when you reach for it
+// (120 ms is far below what an eye notices), but it stops waking up 60 times
+// a second to draw a picture that never changes.
+#define TIMER_DRAG 10                    // while Windows runs a drag it only gives us our timer
+#define TIMER_SLOW 120
+static int app_asleep = 0;               // dimmed and still: the main loop just waits
+static void hook_publish(int on);
+
+// ---------- v3.2: one frame per screen refresh ----------
+// A Windows timer ticks unevenly (15 ms, then 31 ms...), and the eye sees that as stutter.
+// So while something moves we wait for the screen itself. On a 120 or 144 Hz screen every
+// second refresh is used: an even 60-72 frames a second.
+static HRESULT (WINAPI *dwm_flush)(void) = NULL;
+static HANDLE pace_timer = NULL;
+static double pace_last = 0;
+
+static void pace_init(void) {
+    HMODULE m = LoadLibraryW(L"dwmapi.dll");
+    if (m) dwm_flush = (HRESULT (WINAPI *)(void))(void *)GetProcAddress(m, "DwmFlush");
+    pace_timer = CreateWaitableTimerExW(NULL, NULL, 2 /* high resolution, Windows 10 1803+ */, TIMER_ALL_ACCESS);
+    if (!pace_timer) pace_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+}
+static void pace_sleep(double ms) {
+    if (ms <= 0.2) return;
+    LARGE_INTEGER t;
+    t.QuadPart = -(LONGLONG)(ms * 10000.0);
+    if (pace_timer && SetWaitableTimer(pace_timer, &t, 0, NULL, NULL, FALSE)) WaitForSingleObject(pace_timer, 100);
+    else Sleep((DWORD)ms);
+}
+static void pace_wait(int moving) {
+    for (int i = 0; moving && dwm_flush && i < 4; i++) {
+        double t = app_now_ms();
+        if (dwm_flush() != S_OK || app_now_ms() - t < 0.5) break;       // it did not wait: use the clock
+        if (app_now_ms() - pace_last > 12.0) { pace_last = app_now_ms(); return; }
+    }
+    double due = pace_last + 1000.0 / 60.0, now = app_now_ms();
+    pace_sleep(due - now);
+    now = app_now_ms();
+    pace_last = now - due > 8.0 ? now : due;                            // keep the beat, unless we fell behind
+}
+
+// ---------- v3.2: what the island and the PC are using ----------
+wchar_t stats_text[96] = L"";
+int stats_rev = 0;
+static unsigned long long ft64(FILETIME f) { return ((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime; }
+static void stats_update(void) {
+    static unsigned long long own_was, busy_was, all_was;
+    FILETIME a, b, k, u, idle, sk, su;
+    if (!GetProcessTimes(GetCurrentProcess(), &a, &b, &k, &u) || !GetSystemTimes(&idle, &sk, &su)) return;
+    unsigned long long own = ft64(k) + ft64(u), all = ft64(sk) + ft64(su), busy = all - ft64(idle);   // (kernel time includes idle)
+    double d = (double)(all - all_was);
+    double own_pct = d > 0 ? 100.0 * (double)(own - own_was) / d : 0;        // of the whole PC, like Task Manager
+    double pc_pct = d > 0 ? 100.0 * (double)(busy - busy_was) / d : 0;
+    int first = all_was == 0;
+    own_was = own; busy_was = busy; all_was = all;
+    if (first) return;                                                       // one reading says nothing yet
+    PROCESS_MEMORY_COUNTERS mem;
+    memset(&mem, 0, sizeof mem);
+    mem.cb = sizeof mem;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &mem, sizeof mem);
+    MEMORYSTATUSEX ram;
+    memset(&ram, 0, sizeof ram);
+    ram.dwLength = sizeof ram;
+    GlobalMemoryStatusEx(&ram);
+    wchar_t t[96];
+    swprintf(t, 96, L"island  %.1f%% cpu  %d MB       PC  %.0f%% cpu  %.1f GB", own_pct,
+             (int)(mem.WorkingSetSize / 1048576), pc_pct, (double)(ram.ullTotalPhys - ram.ullAvailPhys) / 1073741824.0);
+    if (wcscmp(t, stats_text) != 0) { wcscpy(stats_text, t); stats_rev++; }
+}
+
+static int app_tick(void) {                                             // 1 = it drew something
+    // ---------- the real clock ----------
+    double now_ms = app_now_ms();
+    if (tick_last_ms == 0) tick_last_ms = now_ms;
+    float dt = (float)(now_ms - tick_last_ms) / 1000.0f;
+    tick_last_ms = now_ms;
+    if (dt < 0.0005f) dt = 0.0005f;      // never zero: the springs divide by it
+    static int slept = 0;                // the last tick ended asleep
+    if (dt > 1.0f) dt = 1.0f;
+    float real = dt;                     // the clock follows real time...
+    if (slept || dt > 1.0f / 30.0f) dt = 1.0f / 60.0f + (slept ? 0 : 1.0f / 60.0f);   // ...the motion never jumps
+    else if (dt > 0.0145f && dt < 0.0185f) dt = 1.0f / 60.0f;                         // a normal frame: even steps look smoother
+    clock_t_ += real;
+    int ticks60 = (int)(real * 60.0f + 0.5f);
+    app_cable(ticks60 < 1 ? 1 : ticks60);
+    int open_now = panel_goal > 0;
+    app_spring(&pill_w, &speed_w, goal_w, open_now ? 26.0f : SPRING_QUICK, open_now ? 0.9f : SPRING_BOUNCE, dt);
+    app_spring(&pill_h, &speed_h, goal_h, SPRING_QUICK, SPRING_BOUNCE, dt);
     if (pill_w < pill_h) pill_w = pill_h;                               // never thinner than a circle
     if (big && clock_t_ > close_at) big = 0;                            // shown long enough: shrink back
 
@@ -297,14 +478,15 @@ static void app_tick(void) {
         if (menu_open) menu_close();                                  // the mouse left everything: the menu goes first
         mouse_x = mouse_y = -1;
     }
-    if (under.kind != HIT_NONE || on_menu) leave_at = clock_t_ + LEAVE_GRACE;
+    if (under.kind != HIT_NONE || on_menu) leave_at = clock_t_ + (drag_active ? 0.0f : LEAVE_GRACE);   // carrying a file: close at once
     int open = under.kind != HIT_NONE || on_menu || clock_t_ < leave_at;   // hovering out closes it, selection or not
     menu_hover = on_menu ? menu_item_at(mouse_x, mouse_y) : -1;
     if (open && !panel_open) scan_at = 0;                               // just opened: read the folders now
     panel_open = open;
-    if (open && clock_t_ >= scan_at) { panel_rescan(); scan_at = clock_t_ + RESCAN_SECONDS; }
+    if (open && (scan_at == 0 || (clock_t_ >= scan_at && panel_h == panel_goal))) { panel_rescan(); scan_at = clock_t_ + RESCAN_SECONDS; }
     panel_goal = open ? panel_full_h() : 0;
     app_set_goal();
+    if (open && goal_w < PANEL_W) goal_w = PANEL_W;                     // opening: go wide right away, not a tall thin box first
 
     // ---------- the island itself: it stays, but it goes quiet when you are away ----------
     float icx = W / 2.0f;
@@ -314,45 +496,41 @@ static void app_tick(void) {
     int over = (under.kind != HIT_NONE || on_menu || on_card || close_by);
     int hold = drag_active || menu_open || big;                     // something must keep it lit
     isl_update(&island, over, hot, hold, clock_t_);
-    isl_tick(&island, 0.016f);
+    isl_tick(&island, dt);
     island_bright = island.bright;
 
+    // The pulse has its own clock, and it only runs while the island is LIT.
+    // When the island dims, the pulse freezes - which is what lets the whole
+    // thing sit still instead of animating for ever in the background.
+    if (island.bright > GR_DIM + 0.02f) pulse_t_ += dt;
+
     // ---------- the drag: press a file row, move, and the file lifts off ----------
-    if (gesture.armed && !drag_active && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
-        int ps = -1, pr = -1;
-        if (gr_move(&gesture, cur.x, cur.y) && gr_payload(&gesture, &ps, &pr) && ps >= 0 && pr >= 0) {
-            wchar_t path[MAX_PATH * 2 + 2];
-            wcsncpy(path, press_path, MAX_PATH * 2 + 1);           // the file the press happened on
-            path[MAX_PATH * 2 + 1] = 0;
-            if (oledrag_start(path)) {
-                const wchar_t *base = wcsrchr(path, L'\\');
-                drag_active = 1;
-                wcsncpy(drag_name, base ? base + 1 : path, 127);
-                drag_name[127] = 0;
-            } else app_status(L"could not start the drag");
+    if (gesture.armed && !drag_active) {
+        if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) gr_release(&gesture);     // let go somewhere we did not see it
+        else if (gr_move(&gesture, cur.x, cur.y)) {
+            const wchar_t *base = wcsrchr(press_path, L'\\');
+            drag_active = 1;
+            wcsncpy(drag_name, base ? base + 1 : press_path, 127);
+            drag_name[127] = 0;
+            PostMessageW(win, WM_ISLAND_DRAG, 0, 0);          // not from here: the drag runs this tick again while it lasts
         }
     }
-    if (drag_active) {
-        int dropped = 0;
-        if (oledrag_poll(&dropped)) {
-            drag_active = 0;
-            gr_release(&gesture);                          // the drag is over: the gesture is done too
-            app_status(dropped ? L"copied" : L"drag cancelled");
-        }
-    }
-    if (open) app_spring(&panel_h, &panel_speed, panel_goal);              // opening keeps its little bounce
-    else {                                                             // closing: a calm ease, no snap
-        panel_speed = 0;
-        panel_h += (0 - panel_h) * 0.28f;
-        if (panel_h < 0.5f) panel_h = 0;
-    }
+
+    // the numbers in the pill: once a second, and only while you can see them
+    static float stats_at = 0;
+    if (!open) stats_at = 0;
+    else if (stats_at == 0 || clock_t_ >= stats_at) { stats_update(); stats_at = clock_t_ + 1.0f; }
+
+    // opening has a touch of bounce, closing has none
+    app_spring(&panel_h, &panel_speed, panel_goal, open ? 17.0f : 24.0f, open ? 0.86f : 1.0f, dt);
+    if (!open && panel_h < 0.5f) panel_h = panel_speed = 0;
 
     // the preview card: rest on a file row for a moment and it shows you what the file is
     //
     // The order matters: take what finished FIRST, then ask for the file under the mouse.
     // Asking never throws a finished result away, so nothing can be lost between the two.
     int want_preview = 0;
-    if (under.kind == HIT_FILE && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {    // not while you click or drag
+    if (under.kind == HIT_FILE && !menu_open && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {    // not while you click or drag
         if (under.section != pv_section || under.row != pv_row) {
             pv_section = under.section; pv_row = under.row;
             pv_since = clock_t_; pv_loaded = 0;                   // the old card stays up until the new one is ready
@@ -375,41 +553,133 @@ static void app_tick(void) {
         } else if (pv_cur) want_preview = 1;                     // still the previous file's card, for a moment
     } else { pv_section = pv_row = -1; pv_loaded = 0; }           // pv_cur stays, so the card fades out instead of popping
     float want_pf = want_preview ? 1.0f : 0.0f;
-    preview_fade += (want_pf - preview_fade) * (want_pf > preview_fade ? 0.25f : 0.25f);
+    preview_fade = app_fade(preview_fade, want_pf, 0.25f, dt);
     if (preview_fade < 0.01f) preview_fade = 0;
 
     int settled = fabsf(pill_w - goal_w) < 30 && fabsf(pill_h - goal_h) < 12;
     float want = (big && settled) ? 1.0f : 0.0f;                        // text fades in once it's open
-    text_fade += (want - text_fade) * (want > text_fade ? 0.12f : 0.35f);
-    float want_panel = (open && panel_h > panel_full_h() - 30) ? 1.0f : 0.0f;   // the panel's words fade in once it's open
-    panel_fade += (want_panel - panel_fade) * (want_panel > panel_fade ? 0.18f : 0.22f);   // fades out with the height
-    draw_frame();
+    text_fade = app_fade(text_fade, want, want > text_fade ? 0.12f : 0.35f, dt);
+    float want_panel = (open && panel_h > panel_full_h() * 0.25f) ? 1.0f : 0.0f;   // the words come in while the panel is still opening
+    panel_fade = app_fade(panel_fade, want_panel, want_panel > panel_fade ? 0.18f : 0.22f, dt);   // fades out with the height
+
+    // ---------- v3.1: would the next frame look any different? ----------
+    // draw.c knows exactly what goes into a frame, so it answers. If nothing changed,
+    // nothing is drawn and nothing is handed to Windows - also while the panel is open.
+    hook_publish(panel_open || menu_open);
+    int drew = draw_needed();
+    if (drew) {
+        double t_draw = app_now_ms();
+        draw_frame();
+        frame_ms = (float)(app_now_ms() - t_draw) - upload_ms;
+    } else skipped_frames++;
+
+    // dimmed and still: look around 8 times a second instead of 60
+    int was_asleep = app_asleep;
+    app_asleep = !island.awake && !open && !menu_open && !drag_active && !gesture.armed && !big &&
+                 panel_h == 0 && preview_fade == 0 && text_fade == 0 && panel_fade == 0 &&
+                 pill_w == goal_w && pill_h == goal_h && island.bright == island.goal;
+    slept = app_asleep;
+    if (was_asleep && !app_asleep) pace_last = app_now_ms();
+    hud_tick(dt);
+    return drew;
 }
 
 // Windows sends the mouse wheel to the window that has the keyboard focus, not to the one under the mouse.
 // So we watch the wheel ourselves and take only the ones that happen over the island.
-static HHOOK wheel_hook = NULL;
+//
+// v3.1: this kind of hook makes Windows ask us about EVERY mouse move, in EVERY program, and the mouse
+// waits for the answer. It used to live on the drawing thread, so the whole PC's mouse waited for our
+// drawing, our folder reading and our file copying. Now it has a thread of its own that does nothing
+// else, and it is only installed while the panel or the menu is open.
+#define WM_ISLAND_WHEEL (WM_APP + 1)      // hook thread -> island: the wheel turned over you
+#define WM_HOOK_ON      (WM_APP + 2)      // island -> hook thread
+#define WM_HOOK_OFF     (WM_APP + 3)
+static DWORD hook_thread_id = 0;
+static HANDLE hook_thread = NULL;
+static volatile LONG hook_x0, hook_y0, hook_x1, hook_y1, hook_menu;   // where the island is, in screen pixels
 
 static LRESULT CALLBACK app_wheel_hook(int code, WPARAM wp, LPARAM lp) {
     if (code == HC_ACTION && wp == WM_MOUSEWHEEL) {
-        if (menu_open) return 1;                                       // nothing flips behind an open menu
         MSLLHOOKSTRUCT *m = (MSLLHOOKSTRUCT *)lp;
-        POINT p = { (int)m->pt.x - win_x, (int)m->pt.y - win_y };       // the mouse, in our own pixels
-        Hit hit = panel_hit_test(p.x, p.y);
-        if (hit.kind != HIT_NONE && panel_open) {                        // over the island, panel open: flip a page
-            int s = hit.kind == HIT_PANEL ? panel_section_at(p.y) : hit.section;
-            if (s >= 0) panel_turn_page(s, (short)HIWORD(m->mouseData) < 0 ? +1 : -1);   // wheel down = older files
-            return 1;                                                    // and nobody else sees this wheel event
+        if (hook_menu) return 1;                                       // nothing flips behind an open menu
+        if (m->pt.x >= hook_x0 && m->pt.x < hook_x1 && m->pt.y >= hook_y0 && m->pt.y < hook_y1) {
+            PostMessageW(win, WM_ISLAND_WHEEL, (WPARAM)(short)HIWORD(m->mouseData), MAKELPARAM(m->pt.x, m->pt.y));
+            return 1;                                                  // and nobody else sees this wheel event
         }
     }
     return CallNextHookEx(NULL, code, wp, lp);
 }
 
+static DWORD WINAPI hook_main(LPVOID ready) {
+    HHOOK hook = NULL;
+    MSG m;
+    PeekMessageW(&m, NULL, WM_USER, WM_USER, PM_NOREMOVE);             // make this thread's message queue exist
+    SetEvent((HANDLE)ready);
+    while (GetMessageW(&m, NULL, 0, 0) > 0) {
+        if (m.message == WM_HOOK_ON && !hook)
+            hook = SetWindowsHookExW(WH_MOUSE_LL, app_wheel_hook, GetModuleHandleW(NULL), 0);
+        else if (m.message == WM_HOOK_OFF && hook) { UnhookWindowsHookEx(hook); hook = NULL; }
+    }
+    if (hook) UnhookWindowsHookEx(hook);
+    return 0;
+}
+
+static void hook_start(void) {
+    HANDLE ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hook_thread = CreateThread(NULL, 0, hook_main, ready, 0, &hook_thread_id);
+    if (hook_thread) {
+        SetThreadPriority(hook_thread, THREAD_PRIORITY_HIGHEST);       // the mouse never waits behind other work
+        WaitForSingleObject(ready, 2000);
+    }
+    CloseHandle(ready);
+}
+
+static void hook_stop(void) {
+    if (!hook_thread) return;
+    PostThreadMessageW(hook_thread_id, WM_QUIT, 0, 0);
+    WaitForSingleObject(hook_thread, 1000);
+    CloseHandle(hook_thread);
+    hook_thread = NULL;
+}
+
+// tell the hook thread where the island is now (it must never have to ask)
+static void hook_publish(int on) {
+    static int is_on = 0;
+    float box_h = pill_h + (panel_h > 0.5f ? panel_h + 6 : 0);
+    hook_x0 = (LONG)(win_x + W / 2.0f - pill_w / 2);
+    hook_x1 = (LONG)(win_x + W / 2.0f + pill_w / 2);
+    hook_y0 = win_y + TOP;
+    hook_y1 = (LONG)(win_y + TOP + box_h);
+    hook_menu = menu_open;
+    if (on == is_on || !hook_thread) return;
+    is_on = on;
+    PostThreadMessageW(hook_thread_id, on ? WM_HOOK_ON : WM_HOOK_OFF, 0, 0);
+}
+
+static void app_wheel_at(int sx, int sy, int delta) {                  // the wheel turned here (screen pixels)
+    if (menu_open) return;
+    int x = sx - win_x, y = sy - win_y;
+    Hit hit = panel_hit_test(x, y);
+    int s = hit.kind == HIT_PANEL ? panel_section_at(y) : hit.section;  // in a gap or the footer: the section it belongs to
+    if (hit.kind != HIT_NONE && panel_open && s >= 0) panel_turn_page(s, delta < 0 ? +1 : -1);   // wheel down = older files
+}
+
+// The window is only as big as the picture on it, so its top-left corner moves.
+// A click arrives in window pixels: this turns it into canvas pixels, which never move.
+static POINT app_msg_point(void) {
+    DWORD at = GetMessagePos();                                        // screen pixels, from when it happened
+    POINT p = { (short)LOWORD(at) - win_x, (short)HIWORD(at) - win_y };
+    return p;
+}
+
 static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-    case WM_TIMER:       app_tick(); return 0;
+    case WM_TIMER:                                              // only when the main loop is not doing it: asleep, a drag, a dialog
+        if (app_asleep || drag_active || app_now_ms() - tick_last_ms > 60) app_tick();
+        return 0;
     case WM_LBUTTONDOWN: {
-        int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+        POINT at = app_msg_point();
+        int mx = at.x, my = at.y;
         if (menu_open) {                                    // a menu is up: run what was clicked, or put it away
             int item = menu_item_at(mx, my);
             int s = panel_section_at(my);
@@ -425,9 +695,9 @@ static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (ctrl) panel_select_toggle(hit.section, hit.row);
             else if (shift && sel_last_s == hit.section && sel_last_row >= 0) panel_select_range(hit.section, sel_last_row, hit.row);
             else panel_select_only(hit.section, hit.row);
-            POINT pc; GetCursorPos(&pc);
-            gr_press(&gesture, pc.x, pc.y, hit.section, hit.row);   // a press that moves is a drag
+            gr_press(&gesture, at.x + win_x, at.y + win_y, hit.section, hit.row);   // a press that moves is a drag
             panel_file_path(hit.section, hit.row, press_path);      // and the file it was, as it was then
+            SetCapture(h);                                          // so we hear you let go, even off the island
         }
         else if (hit.kind == HIT_PREV) panel_turn_page(hit.section, -1);
         else if (hit.kind == HIT_NEXT) panel_turn_page(hit.section, +1);
@@ -435,29 +705,37 @@ static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (hit.kind == HIT_PANEL) panel_select_clear();            // the empty parts of the panel clear the selection
         return 0;
     }
+    case WM_MOUSEMOVE:   app_asleep = 0; return 0;               // you reached for it: wake up now, not on the next timer
+    case WM_ISLAND_DRAG: {
+        wchar_t path[MAX_PATH * 2 + 2];
+        wcscpy(path, press_path);
+        ReleaseCapture();
+        SetTimer(win, 1, TIMER_DRAG, NULL);                     // the main loop is not running during a drag: the timer is
+        int r = oledrag_run(path);                              // comes back when you let go
+        SetTimer(win, 1, TIMER_SLOW, NULL);
+        drag_active = 0;
+        gr_release(&gesture);
+        app_status(r > 0 ? L"copied" : r == 0 ? L"drag cancelled" : L"could not start the drag");
+        return 0;
+    }
     case WM_LBUTTONUP: {                                       // the button came up: a click, not a drag
+        ReleaseCapture();
         gr_release(&gesture);
         return 0;
     }
     case WM_LBUTTONDBLCLK: {                                    // double-click = open
         if (menu_open) return 0;
-        Hit hit = panel_hit_test((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF));
+        POINT at = app_msg_point();
+        Hit hit = panel_hit_test(at.x, at.y);
         if (hit.kind == HIT_FILE) actions_open(hit.section, hit.row);
         return 0;
     }
-    case WM_MOUSEWHEEL: {
-        if (menu_open) return 0;                                          // the wheel does nothing behind an open menu
-        POINT p = { (short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF) };     // the wheel reports screen pixels
-        ScreenToClient(h, &p);
-        Hit hit = panel_hit_test(p.x, p.y);
-        int s = hit.kind == HIT_PANEL ? panel_section_at(p.y) : hit.section;         // in a gap or the footer: the section it belongs to
-        if (hit.kind != HIT_NONE && s >= 0)
-            panel_turn_page(s, (short)(wp >> 16) < 0 ? +1 : -1);                    // wheel down = older files
-        return 0;
-    }
+    case WM_MOUSEWHEEL:   app_wheel_at((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF), (short)(wp >> 16)); return 0;
+    case WM_ISLAND_WHEEL: app_wheel_at((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF), (short)wp); return 0;
     case WM_DROPFILES:   actions_files_dropped((HDROP)wp); return 0;
     case WM_RBUTTONDOWN: {                                             // right-click = the same actions, on the mouse
-        int mx = (short)(lp & 0xFFFF), my = (short)((lp >> 16) & 0xFFFF);
+        POINT at = app_msg_point();
+        int mx = at.x, my = at.y;
         if (menu_open) { menu_close(); return 0; }
         Hit hit = panel_hit_test(mx, my);
         if (hit.kind == HIT_FILE && !panel_is_selected(hit.section, hit.row)) panel_select_only(hit.section, hit.row);
@@ -468,7 +746,8 @@ static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         int ctrl = GetKeyState(VK_CONTROL) & 0x8000;
         int s = panel_section_at(mouse_y);                            // the section the mouse is in
         if (s < 0) s = 0;
-        if (wp == VK_ESCAPE) {                                        // menu first, then the selection, then the island
+        if (wp == VK_F3) { hud_on = !hud_on; app_content_changed(); return 0; }   // the debug numbers
+        else if (wp == VK_ESCAPE) {                                        // menu first, then the selection, then the island
             if (menu_open) menu_close();
             else if (sel_count) panel_select_clear();
             else DestroyWindow(h);
@@ -487,8 +766,7 @@ static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp == VK_PRIOR || wp == VK_LEFT) panel_turn_page(s, -1);   // PageUp / Left = newer page
         return 0;
     }
-    case WM_DESTROY:     if (wheel_hook) UnhookWindowsHookEx(wheel_hook);
-                        oledrag_shutdown();                           // a drag that is still running has to end first
+    case WM_DESTROY:     hook_stop();
                         PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
@@ -532,7 +810,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     CreateMutexW(NULL, FALSE, L"maddis_island_only_one");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     SetProcessDPIAware();                                                // sharp on high-res screens
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);                       // the shell's thumbnail maker needs this
+    OleInitialize(NULL);                                                  // the shell's thumbnail maker needs this
     preview_init();                                                       // the thread that reads the previews
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);                                    // turn on Windows networking
@@ -562,7 +840,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
                           wc.lpszClassName, L"", WS_POPUP,                       // no frame at all
                           win_x, win_y, W, H, NULL, NULL, inst, NULL);
     DragAcceptFiles(win, TRUE);                                          // you can drop files on it
-    wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, app_wheel_hook, inst, 0);   // the wheel, even without focus
+    hook_start();                                                        // the wheel, even without focus
 
     BITMAPINFO bi = { 0 };
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
@@ -573,6 +851,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     canvas = CreateCompatibleDC(NULL);
     HBITMAP bmp = CreateDIBSection(canvas, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
     SelectObject(canvas, bmp);
+    draw_init();
     app_load_fonts();                                                        // Inter, if it came with us
     const wchar_t *ui      = have_inter ? L"Inter"          : L"Segoe UI";
     const wchar_t *ui_med  = have_inter ? L"Inter Medium"   : L"Segoe UI";
@@ -601,16 +880,25 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     app_load_icon();                                                         // dot.png next to island.exe, if there is one
     isl_init(&island);                                                       // it starts lit
     gr_init(&gesture);
-    app_show_message("v2.5 - press a file row and drag it out");           // and it says hello, so it is never just there
+    app_show_message("v3.2 - press a file row and drag it out");           // and it says hello, so it is never just there
     app_set_goal();
     draw_frame();
     ShowWindow(win, SW_SHOWNOACTIVATE);                                  // AND IT IS SHOWN - a window that is never
-    SetTimer(win, 1, 16, NULL);                                          // shown runs, but nobody ever sees it
+    pace_init();                                                         // shown runs, but nobody ever sees it
 
     MSG m;
-    while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+    SetTimer(win, 1, TIMER_SLOW, NULL);                                  // the heartbeat while asleep, or while a dialog is up
+    for (int quit = 0; !quit; ) {
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            if (m.message == WM_QUIT) { quit = 1; break; }
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+        if (quit) break;
+        if (app_asleep) WaitMessage();                                   // costs nothing until something happens
+        else pace_wait(app_tick());                                      // one frame, then wait for the next refresh
+    }
     app_disconnect();
-    oledrag_shutdown();                                                  // a drag that is still running
     preview_shutdown();                                                  // stop the preview thread
     WSACleanup();
     return 0;

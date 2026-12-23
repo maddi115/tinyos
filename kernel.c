@@ -465,6 +465,20 @@ static void speedtest(void) {
     }
 }
 
+// "how": the design in one picture, with the real counts so far
+static void how(void) {
+    print("\r\n  you\r\n   |  keys and screen\r\n   v\r\n");
+    print("  " BLUE "THE OS" RESET " (core 0)\r\n");
+    print("   |  has: files, network, island\r\n");
+    print("   |\r\n   |  <-- the mailbox -->\r\n   |\r\n");
+    print("  " BLUE "THE APP" RESET " (core 1)\r\n");
+    print("      asks by leaving a note.\r\n");
+    print("      never touches your files.\r\n\r\n");
+    print("  notes from the app so far:  "); print_num(LOAD(mailbox.head)); print(" text, ");
+    print_num(LOAD(filebox.req_head)); print(" file jobs\r\n");
+    print("  watch it work: run 5, appfiles, speedtest\r\n");
+}
+
 static void bytes(const char *word) {
     if (!*word) { print("  type: bytes hi\r\n"); return; }
     print("  letter   number   the 8 switches (1 = on, 0 = off)\r\n");
@@ -737,6 +751,7 @@ static void command(char *line) {
         print("  send hi       send a message to the other maddis-os window\r\n");
         print("  sendfile a.txt   send a file to the other maddis-os window\r\n");
         print("  net           network status\r\n");
+        print("  how           how maddis-os works, in one picture\r\n");
         print("  whoami        who you are\r\n");
         print("  uname         what OS this is\r\n");
         print("  cores         show what each core is doing\r\n");
@@ -757,8 +772,9 @@ static void command(char *line) {
     else if (same(line, "tree"))      tree();
     else if (same(line, "pwd"))       { print("  "); print_path(); print("\r\n"); }
     else if (same(line, "size"))      size_report();
+    else if (same(line, "how"))       how();
     else if (same(line, "badapp")) {
-        if (!ARCH_WALLS) print("  hosted mode has no walls, so the bad app would win.\r\n  try it on the real OS: start-maddis-vm.bat\r\n");
+        if (!ARCH_WALLS) print("  there are no walls here, so the bad app would win.\r\n");
         else { print("  OS: starting a bad app on core 1...\r\n"); STORE(app_job, JOB_BAD); }
     }
     else if (starts(line, "sendfile")) send_file(line[8] ? line + 9 : "");
@@ -770,7 +786,7 @@ static void command(char *line) {
     else if (starts(line, "notify")) {
         if (!line[6]) print("  type: notify hellow meow\r\n");
         else if (notify_send(line + 7)) print("  sent to the island.\r\n");
-        else print("  no island cable plugged in. start with: make run-x86  or  C:\\maddis\\start-maddis.bat\r\n");
+        else print("  no island cable plugged in. start with: C:\\maddis\\start-maddis.bat\r\n");
     }
     else if (same(line, "appfiles"))  { print("  OS: asking core 1 to use files through the mailbox...\r\n"); STORE(app_job, JOB_FILES); }
     else if (starts(line, "git") || starts(line, "make") || starts(line, "sudo") || starts(line, "apt"))
@@ -859,7 +875,7 @@ void kmain(void) {
     else              print("  disk: none. files live in memory only.\r\n");
     print(net_ok ? "  net:  ready. try: send hello\r\n" : "");
     print(ARCH_WALLS ? "  walls: on. the app on core 1 can only touch its own room.\r\n"
-                     : "  walls: off (hosted mode). the real OS has them: start-maddis-vm.bat\r\n");
+                     : "  walls: off\r\n");
     print("  Type help to see commands. Press Ctrl+C twice to leave.\r\n\r\n");
     prompt();
 

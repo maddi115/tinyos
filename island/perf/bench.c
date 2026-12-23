@@ -52,7 +52,7 @@ int main(void){
     double t0,t1;
     /* panel open: 460 wide, full panel height */
     t0=now_ms(); for(int i=0;i<60;i++) frame(460,36,880,1.0f); t1=now_ms();
-    printf("panel open  : %6.2f ms per frame  (%.1f ms/s at 60fps = %.0f%% of a core)\n",(t1-t0)/60,(t1-t0),(t1-t0));
+    printf("panel open  : %6.2f ms per frame  (%.1f ms/s at 60fps = %.0f%% of a core)\n",(t1-t0)/60,(t1-t0),(t1-t0)/10);   /* 1000 ms in a second = 100% */
     /* panel closed: just the pill */
     t0=now_ms(); for(int i=0;i<60;i++) frame(120,36,0,1.0f); t1=now_ms();
     printf("pill only   : %6.2f ms per frame\n",(t1-t0)/60);

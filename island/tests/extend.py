@@ -16,6 +16,58 @@ if not _shows_window(SRC['island.c']):
     raise SystemExit('FAIL: island.c never calls ShowWindow(win, SW_SHOWNOACTIVATE) '
                      '- the island would run but never be seen')
 
+# ---------------------------------------------------------------------------
+# the v3 rules. Each one is a promise about how the island behaves, and each
+# one is checked here, against the REAL source files. If a rule is quietly
+# undone later, the tests refuse to build.
+# ---------------------------------------------------------------------------
+def _src(name):
+    return open(os.path.join(ISL, name), encoding='utf-8').read()
+
+def _need(name, needle, why):
+    if needle not in _src(name):
+        raise SystemExit('FAIL: %s no longer contains %r - %s' % (name, needle, why))
+
+def _must_not(name, needle, why):
+    if needle in _src(name):
+        raise SystemExit('FAIL: %s contains %r - %s' % (name, needle, why))
+
+# the clock is REAL: no fake 16 ms a tick
+_must_not('island.c', 'clock_t_ += 0.016f',
+          'the island is back on a fake clock, so it runs in slow motion')
+_need('island.c', 'QueryPerformanceCounter',
+      'the island has no real clock, so the motion depends on how fast the ticks come')
+
+# the pulse has its own clock and stops when the island dims
+_must_not('draw.c', 'sinf(clock_t_ * 3.0f)',
+          'the pulse is back on the main clock, so the island can never sit still')
+_need('draw.c', 'pulse_t_',
+      'the pulse has no clock of its own, so the island never stops animating')
+
+# only the part of the window that changed is handed to Windows
+_must_not('draw.c', 'SIZE size = { W, H };',
+          'the whole 1080x1056 window is uploaded every frame again')
+_need('island.c', 'app_msg_point();',
+      'clicks are read in window pixels again, so they land on the wrong file (the v3.0 bug)')
+_must_not('island.c', 'wheel_hook = SetWindowsHookEx',
+          'the mouse hook is back on the drawing thread, so the mouse of the whole PC waits for the island')
+_need('island.c', 'hook_thread',
+      'the mouse hook has no thread of its own')
+_need('island.c', 'int drew = draw_needed();',
+      'the island draws frames that look exactly like the last one again')
+_need('draw.c', '&dst, &size, canvas, &from',
+      'the upload is not limited to the part that changed')
+
+# the island goes to sleep instead of drawing a picture that never changes
+_need('island.c', 'if (app_asleep) WaitMessage();',
+      'the island never sleeps, so it wakes up 60 times a second for nothing')
+_need('island.c', 'pace_wait(app_tick());',
+      'the frames no longer follow the screen, so the animation stutters')
+_need('oledrag.c', 'SHDoDragDrop(',
+      'the drag is hand-made again - the last one could never drop')
+_need('island.c', 'content_rev',
+      'the island cannot tell whether anything visible changed')
+
 def code_of(l):
     out, i, in_s = [], 0, False
     while i < len(l):
@@ -157,6 +209,10 @@ static int pv_x = 0, pv_y = 0;
 static Preview *pv_cur = NULL;            // the preview being shown (the cache never throws this one away)
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// v3: the real island.c has this. The tests only need it to link.
+unsigned content_rev = 0;
+void app_content_changed(void) { content_rev++; }
 '''
 
 funcs = ['panel_add_entry', 'panel_page_count', 'panel_turn_page', 'panel_hit_test',

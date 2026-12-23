@@ -5,21 +5,23 @@
 
 
 int panel_is_selected(int s, int idx) { return idx >= 0 && idx < file_count[s] && sel[s][idx]; }
-void panel_select_clear(void) { memset(sel, 0, sizeof sel); sel_count = 0; sel_last_s = sel_last_row = -1; }
+void panel_select_clear(void) { memset(sel, 0, sizeof sel); sel_count = 0; sel_last_s = sel_last_row = -1; app_content_changed(); }
 static void panel_select_set(int s, int idx, int on) {
     if (idx < 0 || idx >= file_count[s] || sel[s][idx] == on) return;
     sel[s][idx] = (unsigned char)on;
     sel_count += on ? 1 : -1;
 }
-void panel_select_only(int s, int idx) { panel_select_clear(); panel_select_set(s, idx, 1); sel_last_s = s; sel_last_row = idx; }
+void panel_select_only(int s, int idx) { panel_select_clear(); panel_select_set(s, idx, 1); sel_last_s = s; sel_last_row = idx; app_content_changed(); }
 void panel_select_toggle(int s, int idx) {
     if (idx < 0 || idx >= file_count[s]) return;
     panel_select_set(s, idx, !sel[s][idx]);
     sel_last_s = s; sel_last_row = idx;
+    app_content_changed();
 }
 void panel_select_range(int s, int a, int b) {              // every file between two rows of one section
     if (a > b) { int t = a; a = b; b = t; }
     for (int i = a; i <= b; i++) panel_select_set(s, i, 1);
+    app_content_changed();
 }
 void panel_select_page(int s) {                             // everything on the page you are looking at
     for (int r = 0; r < rows_per_page; r++) {
@@ -27,6 +29,7 @@ void panel_select_page(int s) {                             // everything on the
         if (idx >= file_count[s]) break;
         panel_select_set(s, idx, 1);
     }
+    app_content_changed();
 }
 static SelKeep sel_keep[KEEP];
 static int sel_keep_n = 0;
@@ -80,7 +83,7 @@ static void panel_add_entry(int s, const wchar_t *name, unsigned long long size,
     if (n == KEEP) {
         if (CompareFileTime(&when, &files[s][n - 1].when) <= 0) return;   // older than everything we keep
         n--;                                                             // forget the oldest one
-    } else file_count[s] = ++n;
+    } else file_count[s] = n + 1;                                        // n = the new, still empty, last place
     int i = n;
     while (i > 0 && CompareFileTime(&files[s][i - 1].when, &when) < 0) { files[s][i] = files[s][i - 1]; i--; }
     wcsncpy(files[s][i].name, name, MAX_PATH - 1);
@@ -114,7 +117,7 @@ static void panel_scan_folder(int s) {
 }
 
 static void panel_scan_all(void) { for (int s = 0; s < SECTIONS; s++) panel_scan_folder(s); }
-void panel_rescan(void) { panel_select_snapshot(); panel_scan_all(); panel_select_restore(); }   // read the folders, keep what was selected
+void panel_rescan(void) { panel_select_snapshot(); panel_scan_all(); panel_select_restore(); app_content_changed(); }   // read the folders, keep what was selected
 
 // ---------- where things are on screen (all of it follows the springy sizes) ----------
 float panel_full_h(void)    { return 8 + SECTIONS * (HEAD_H + rows_per_page * ROW_H) + FOOT_H + 6; }
@@ -127,6 +130,7 @@ void panel_turn_page(int s, int delta) {
     page[s] += delta;
     if (page[s] < 0) page[s] = 0;
     if (page[s] >= pages) page[s] = pages - 1;
+    app_content_changed();
 }
 
 float panel_shot_x(void) {                      // right of the picture, inside the pill

@@ -16,12 +16,14 @@ If your tool looks for `AGENTS.md` or `CLAUDE.md`, copy this file there - it is 
 | **maddis-os** | a small operating system: a kernel, a file system, a mailbox between two cores, a speed test | `kernel.c` (913 lines) + `arch/` | ~1,200 lines of C + a little assembly |
 | **the island** | a frameless Windows pill at the top of your screen: it shows messages from maddis-os, opens a panel of your newest files with a 300 x 300 preview card, lets you **drag a file out** of the panel, and **dims** when you leave it (but never vanishes) | `island/` (11 source files + fonts + tests) | ~2,750 lines of C |
 
-They talk to each other over a serial port. maddis-os runs inside QEMU; its second serial port
-(COM2) is exposed on `localhost:4444`; the island is the TCP client on that port. In maddis-os,
-`notify hello there` makes the island show a message.
+maddis-os is a normal C program (`maddis.exe` on Windows, `./maddis` on Linux). It listens on
+`localhost:4444` and the island connects to it. In maddis-os, `notify hello there` makes the island
+show a message.
 
-The island is a **Windows** program (built from Ubuntu with mingw-w64). `maddis.exe` is the OS
-running in hosted mode, as a normal program.
+**There is no VM.** The user archived it on 2026-12-22 (`archive/vm`: QEMU, RISC-V, x86, `race/`).
+Do not use it, build it or bring it back unless they ask.
+
+The island is a **Windows** program (built from Ubuntu with mingw-w64).
 
 ---
 
@@ -29,9 +31,7 @@ running in hosted mode, as a normal program.
 
 1. **The island only, unless the user asks for more.** The OS (maddis-os), the launchers in
    `windows/` and the socket protocol are out of scope by default. Most tasks are island work.
-2. **The OS reshape is parked, not approved.** The idea of retiring the RISC-V target and keeping
-   only `x86_64` + hosted + `race/` has been discussed but **never approved**. Do not start it.
-   If it comes up, write the plan and ask.
+2. **The OS is plain C only now.** RISC-V, x86 and `race/` are in `archive/vm`. Leave them there.
 3. **Plain C only.** No C++, no frameworks, no libraries. The island links against Windows only
    (`gdi32`, `ws2_32`, `gdiplus`, `shell32`, `ole32`).
 4. **maddis-os's own behaviour is a separate product.** Do not "improve" the OS while doing island
@@ -98,8 +98,8 @@ x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -std=c17 -s \
   -mwindows -lgdi32 -lws2_32 -lgdiplus -lshell32 -lole32
 
 # the OS
-make host          # -> ./maddis          (Linux / Mac / Windows, no QEMU)
-make x86           # -> kernel-x86.elf
+make               # -> ./maddis          (Linux; on a Mac see README)
+make host-win      # -> maddis.exe
 make windows       # the OS + the island, copied to /mnt/c/maddis
 ```
 
@@ -130,14 +130,13 @@ copies. If you change a rule in the island, add a check for it there. The genera
 | `island/menu.c` | the right-click menu: what is in it, what is greyed out |
 | `island/draw.c` | every pixel: the rounded box, the panel words, the card, the menu |
 | `island/gesture.c` / `island/gesture.h` | **the drag gesture and the island's open/close rules - pure C, no Windows** |
-| `island/oledrag.c` | dragging a file OUT: the OLE data object, the drop source, the drag image, the drag thread |
+| `island/oledrag.c` | dragging a file OUT, with the shell's own file object and drag picture |
 | `island/ARCHITECTURE.md` | how the pieces fit together, and what is honestly messy |
 | `island/fonts/` | Inter (Regular / Medium / SemiBold) + its OFL licence |
 | `island/tests/` | the Linux harness: `extend.py` (rebuilds `test.c` from the real sources) and `run.sh` |
 
-The OS side: `kernel.c` (everything the OS does), `arch/riscv/` and `arch/x86/` (the per-chip
-parts: `start.S` + `kernel.ld` + `arch.h`), `arch/host/` (hosted mode: everything borrowed
-from the real OS), `race/` (the same speed test, run on a real Linux kernel).
+The OS side: `kernel.c` (everything the OS does) and `arch/host/` (everything borrowed from
+Windows, Linux or Mac).
 
 ---
 
@@ -171,15 +170,11 @@ Each of these cost a version. They are all still true.
 9. **The cache slot that is on screen is never recycled**, and a result whose generation is stale
    is dropped - otherwise a late picture lands on the wrong file.
 10. **`preview_kind_of()` matches the extension**, so `my.txt.bak` is not a text file.
-11. **`DoDragDrop()` blocks** until the drop is over. The drag therefore runs on its **own thread**
-    (`oledrag.c`), with its own `OleInitialize()` - the island has to keep drawing while you carry a
-    file around the screen. The UI thread only starts it and polls for the result.
-12. **The OLE objects are hand-written vtables in C** (`IDataObject`, `IDropSource`,
-    `IEnumFORMATETC`). Every method has to match the SDK's signature exactly, and the query-interface
-    functions have to hand out the right face of the object.
-13. **The drag image is set through the shell's helper**: `CoCreateInstance(CLSID_DragDropHelper)` and
-    `IDragSourceHelper::InitializeFromBitmap()` with a 32bpp **straight** (not premultiplied) alpha
-    bitmap. mingw's `shobjidl.h` has the GUIDs but the program writes them out itself - no `-luuid`.
+11. **The drag runs on the UI thread** (`oledrag_run`), the thread the mouse belongs to. It blocks until the
+    drop, but Windows keeps delivering `WM_TIMER`, and that keeps the island moving (`TIMER_DRAG`).
+12. **A drop source must answer `DRAGDROP_S_DROP` when the button comes up.** Before v3.2 it never did, so
+    no file was ever dropped.
+13. **The file object is the shell's own** (`BHID_DataObject`). Do not write one by hand again.
 14. **The island never hides.** v2.4 hid it and the user was right to call that broken. The pill is
     always on screen; it only dims (island_bright multiplies the alpha of every pixel it draws). The
     **panel** closing on hover-out is the useful half of that idea, and it was already there in v2.3.
@@ -187,9 +182,14 @@ Each of these cost a version. They are all still true.
 16. **The window has to be SHOWN.** v2.5 dropped the `ShowWindow()` call at startup and the
     island ran, drew every frame, and was never seen. `island/tests/extend.py` now refuses to build if
     `island.c` has no `ShowWindow(win, SW_SHOWNOACTIVATE)` in it.
-17. **The timer keeps running while the window is hidden**, so the island can still watch the cursor
-    (`GetCursorPos` every frame) and come back. The island can never be lost: it also opens wherever the
-    pointer is over the pill.
+17. **The main loop draws, not the timer.** `pace_wait()` waits for the screen refresh (`DwmFlush`), with a
+    precise timer as the fallback. `WM_TIMER` is only the heartbeat while asleep, in a drag or in a dialog.
+18. **The window moves and resizes; the canvas does not.** Never use a message's own x/y or `ScreenToClient`.
+    Use `app_msg_point()`, or screen pixels minus `win_x`/`win_y`. (v3.0 got this wrong.)
+19. **Anything new that shows on screen** must be in `Look` (`draw.c`) or call `app_content_changed()`,
+    or it will not appear until something else changes.
+20. **The mouse hook does nothing but look at the wheel.** The whole PC's mouse waits for it. Never add
+    drawing, files or locks to that thread.
 
 **And about the environment:**
 
@@ -205,8 +205,8 @@ Each of these cost a version. They are all still true.
 
 ## 8. Where we are now
 
-- **The island is at v2.5.2** (the panel footer shows the version). Its files are in the user's
-  `~/tinyos/island/`.
+- **The island is at v3.2** (the panel footer shows the version). v3.0 was never released: its smaller
+  window broke every click. v3.2 was run and measured under Wine (see `CHECKLIST.md`), drag-out included.
 - **v2.5.2 is not verified on Windows yet.** The sandbox can prove the logic (422 checks) and
   that it builds clean, but the drag itself, the drag image, the fade and the focus are the
   user's to check. The list is `CHECKLIST.md` (N1-N12).
@@ -216,8 +216,7 @@ Each of these cost a version. They are all still true.
 - **v2.3's preview fix is still not verified on Windows either.** The sandbox can prove the logic
   (plus a replay of the exact race that broke v2.2), but the pixels, the worker's feel, the
   clipboard, the Recycle Bin, the screenshot and the focus are the user's to check.
-- The OS works in RISC-V, x86_64 and hosted mode. The `race/` speed test runs on a real Linux
-  kernel.
+- The OS runs as a plain C program on Windows and Linux. The VM version is archived.
 - Open ideas, in the order they were mentioned:
   1. `island_core.c` (pure C) + `island_win32.c` (platform layer), so a Linux or macOS island
      is a second platform file rather than a second program.
@@ -244,6 +243,9 @@ Each of these cost a version. They are all still true.
 | **v2.5** | **the island stays and dims instead of vanishing** - the user called v2.4's hiding broken |
 | **v2.5.1** | **starting it again replaces the running one** - the old copy used to leave quietly and the island looked dead |
 | **v2.5.2** | **the window is shown at startup** - v2.5 ran and drew into a window nobody could see |
+| **v3.0** | **the island stops eating the CPU** - real clock, dirty-rect upload, idle sleep, F3 HUD (never released: clicks were broken) |
+| **v3.1** | **clicks fixed, a frame is only drawn when it would look different, the mouse hook has its own thread** |
+| **v3.2** | **one frame per screen refresh, the drag is Explorer's own and really drops, CPU and memory in the pill** |
 
 ---
 

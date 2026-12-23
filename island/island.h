@@ -26,7 +26,7 @@
 #define MSG_MAX_H 160            // a message is never taller than this
 
 // ---------- the file panel (open while your mouse is over the island) ----------
-#define ISLAND_VERSION L"2.5.2"
+#define ISLAND_VERSION L"3.2"
 #define SECTIONS 3               // Downloads, Screenshots, home
 #define PER_PAGE 13              // newest files shown per folder
 #define KEEP 256                 // newest files remembered per folder (so you can page back)
@@ -43,7 +43,7 @@
 #define MENU_H (MENU_ITEMS * MENU_ROW + 2 * MENU_PAD)
 enum { MI_OPEN, MI_COPY, MI_CUT, MI_PASTE, MI_DELETE, MI_SELECT_ALL, MI_QUIT };
 #define MENU_ITEMS 7
-#define RESCAN_SECONDS 2.0f      // how often the folders are read again while the panel is open
+#define RESCAN_SECONDS 5.0f      // how often the folders are read again while the panel is open
 
 // ---------- the preview card (shows up when you rest on a file) ----------
 #define PREVIEW 300              // the card is 300 x 300
@@ -99,6 +99,20 @@ extern int screen_w, screen_h;
 extern int rows_per_page;
 extern float pill_w, pill_h, goal_w, goal_h, speed_w, speed_h;
 extern float text_fade, clock_t_, msg_w, msg_h, close_at;
+
+// ---------- v3: the real clock, the frozen pulse, and the frame counters ----------
+extern float pulse_t_;         // the pulse's own clock. It stops when the island dims,
+                                // so the island can sit still instead of animating for ever.
+extern int frame_count;        // how many frames we have drawn
+extern float frame_ms;         // how long our own drawing took on the last frame
+extern float upload_ms;        // how long the hand-off to Windows took
+extern unsigned content_rev;   // goes up every time something VISIBLE changes
+extern int win_x, win_y;           // where the window sits on the screen (the upload needs it)
+extern int hud_on;               // F3 turns the debug numbers on
+extern int upload_kb;            // how many KB we handed to Windows on the last frame
+extern int skipped_frames;       // how many frames we did NOT draw because nothing changed
+extern int hud_fps;               // how many frames a second we are actually drawing
+void app_content_changed(void); // ...so the idle detector knows a redraw is needed
 extern wchar_t *lines[MAX_LINES];
 extern int line_count, line_h;
 extern float panel_h, panel_goal, panel_speed, panel_fade;
@@ -163,9 +177,12 @@ void preview_shutdown(void);                   // stop it again
 void preview_place(int mx, int my);
 void panel_fmt_size(wchar_t *out, size_t n, unsigned long long bytes);
 void panel_fmt_age(wchar_t *out, size_t n, FILETIME when);
+void draw_init(void);                          // the layer the panel's words are kept in (once, at startup)
+int  draw_needed(void);                        // 1 = the next frame would look different from the one on screen
 void draw_frame(void);
-int  oledrag_start(const wchar_t *path);        // start dragging a file out of the island
-int  oledrag_poll(int *dropped);                // 1 = a drag just finished (dropped says how it ended)
-void oledrag_shutdown(void);                    // wait for a drag that is still running
+double app_now_ms(void);                       // the exact clock (GetTickCount64 only moves every ~16 ms)
+int  oledrag_run(const wchar_t *path);          // drag a file out; comes back when it is over
+extern wchar_t stats_text[96];                  // the CPU and memory numbers in the pill
+extern int stats_rev;                           // goes up when they change
 
 #endif   // ISLAND_H

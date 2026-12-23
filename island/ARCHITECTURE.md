@@ -89,25 +89,9 @@ there in v2.3; the island vanishing was the half that made the program look dead
 
 ### The drag out (Windows, `oledrag.c`)
 
-Press a file row, move more than 4 px, and the file lifts off:
-
-```
-   the UI thread                        the drag thread
-   ────────────                         ─────────────
-   WM_LBUTTONDOWN → gr_press()         OleInitialize()      (a drag needs an apartment)
-   the pointer moves → gr_move()       IDataObject  →  CF_HDROP (one file)
-   oledrag_start(path)                  the file's icon → the drag image
-        │                               DoDragDrop()        ← blocks until the drop
-        │  oledrag_poll()  every frame  │
-        └── the island keeps drawing ───┘  the result comes back through the job
-```
-
-Two things that are easy to get wrong, and are therefore fixed in the code:
-
-- **`DoDragDrop()` blocks.** It runs on its own thread, so the island keeps animating while you carry
-  the file around the screen.
-- **The drag only copies.** The island offers `DROPEFFECT_COPY` and nothing else, so a drop can never
-  move, rename or delete anything.
+Press a row and move 4 px: the tick posts `WM_ISLAND_DRAG`, and the window calls `oledrag_run(path)`.
+Windows supplies the file object, the picture and the cursors. The call returns when you let go.
+Until then the timer keeps the island moving, so the panel closes behind the file. Copy only.
 
 ## The layers
 
@@ -156,9 +140,7 @@ hid the right-click menu, and it hides the card's text the same way.
    be in three states: a picture, loading, or failed.
 5. **The window is still one namespace.** The OS side is `kernel.c` (913) + `arch/host/host.c` (295); the
    island is ten files and about 2,750 lines.
-6. **The OLE objects are hand-written.** `oledrag.c` writes `IDataObject`, `IDropSource` and
-   `IEnumFORMATETC` as plain vtables in C, because the repo is plain C. It works, but every method is
-   one typo away from a crash.
+6. **The drag blocks the UI thread** until the drop. That is how Windows drags work; the timer covers for it.
 
 ## How it would look if it were built today
 

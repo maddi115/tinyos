@@ -1,0 +1,270 @@
+--- tick 1  (2026-12-22 13:43:04) ---
+tick 1  2026-12-22 13:43:04  elapsed 00:00:03
+island    not running
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁   (0-100% of one core)
+win call  65 / 65 / 431 ms  p50/p95/max
+wsl vm    2.4%  (the Linux VM only)
+jitter    24 / 25 / 28 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 2  (2026-12-22 13:43:09) ---
+tick 2  2026-12-22 13:43:09  elapsed 00:00:08
+island    not running
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁   (0-100% of one core)
+win call  1253 / 1253 / 1258 ms  p50/p95/max
+wsl vm    3.5%  (the Linux VM only)
+jitter    25 / 81 / 122 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 3  (2026-12-22 13:43:11) ---
+tick 3  2026-12-22 13:43:11  elapsed 00:00:10
+island    not running
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁   (0-100% of one core)
+win call  429 / 429 / 432 ms  p50/p95/max
+wsl vm    2.5%  (the Linux VM only)
+jitter    25 / 27 / 38 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 4  (2026-12-22 13:43:15) ---
+tick 4  2026-12-22 13:43:15  elapsed 00:00:14
+island    not running
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁   (0-100% of one core)
+win call  432 / 432 / 435 ms  p50/p95/max
+wsl vm    2.5%  (the Linux VM only)
+jitter    24 / 25 / 25 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 5  (2026-12-22 13:43:18) ---
+tick 5  2026-12-22 13:43:18  elapsed 00:00:16
+island    pid 23876  cpu ?%/core  rss 18.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 431 ms  p50/p95/max
+wsl vm    2.7%  (the Linux VM only)
+jitter    23 / 24 / 25 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 6  (2026-12-22 13:43:21) ---
+tick 6  2026-12-22 13:43:21  elapsed 00:00:20
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁   (0-100% of one core)
+win call  427 / 427 / 428 ms  p50/p95/max
+wsl vm    2.4%  (the Linux VM only)
+jitter    24 / 25 / 25 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 7  (2026-12-22 13:43:24) ---
+tick 7  2026-12-22 13:43:24  elapsed 00:00:23
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 438 ms  p50/p95/max
+wsl vm    2.2%  (the Linux VM only)
+jitter    23 / 24 / 24 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 8  (2026-12-22 13:43:27) ---
+tick 8  2026-12-22 13:43:27  elapsed 00:00:26
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 429 ms  p50/p95/max
+wsl vm    2.2%  (the Linux VM only)
+jitter    23 / 24 / 25 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 9  (2026-12-22 13:43:30) ---
+tick 9  2026-12-22 13:43:30  elapsed 00:00:29
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  426 / 426 / 427 ms  p50/p95/max
+wsl vm    2.3%  (the Linux VM only)
+jitter    23 / 25 / 25 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 10  (2026-12-22 13:43:33) ---
+tick 10  2026-12-22 13:43:33  elapsed 00:00:32
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 431 ms  p50/p95/max
+wsl vm    2.3%  (the Linux VM only)
+jitter    24 / 24 / 24 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 11  (2026-12-22 13:43:35) ---
+tick 11  2026-12-22 13:43:35  elapsed 00:00:34
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 428 ms  p50/p95/max
+wsl vm    2.0%  (the Linux VM only)
+jitter    23 / 24 / 25 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 12  (2026-12-22 13:43:39) ---
+tick 12  2026-12-22 13:43:39  elapsed 00:00:38
+island    pid 23876  cpu 0.1%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  427 / 427 / 431 ms  p50/p95/max
+wsl vm    2.6%  (the Linux VM only)
+jitter    24 / 26 / 28 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 13  (2026-12-22 13:43:42) ---
+tick 13  2026-12-22 13:43:42  elapsed 00:00:41
+island    pid 23876  cpu 0.0%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 430 ms  p50/p95/max
+wsl vm    2.3%  (the Linux VM only)
+jitter    24 / 28 / 31 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 14  (2026-12-22 13:43:45) ---
+tick 14  2026-12-22 13:43:45  elapsed 00:00:44
+island    pid 23876  cpu 0.0%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 429 ms  p50/p95/max
+wsl vm    2.4%  (the Linux VM only)
+jitter    24 / 25 / 27 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 15  (2026-12-22 13:43:48) ---
+tick 15  2026-12-22 13:43:48  elapsed 00:00:47
+island    pid 23876  cpu 0.0%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  427 / 427 / 428 ms  p50/p95/max
+wsl vm    2.5%  (the Linux VM only)
+jitter    23 / 24 / 24 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 16  (2026-12-22 13:43:51) ---
+tick 16  2026-12-22 13:43:51  elapsed 00:00:50
+island    pid 23876  cpu 0.0%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  430 / 430 / 430 ms  p50/p95/max
+wsl vm    3.3%  (the Linux VM only)
+jitter    24 / 25 / 32 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 17  (2026-12-22 13:43:54) ---
+tick 17  2026-12-22 13:43:54  elapsed 00:00:53
+island    pid 23876  cpu 0.0%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  427 / 427 / 430 ms  p50/p95/max
+wsl vm    2.1%  (the Linux VM only)
+jitter    23 / 25 / 26 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 18  (2026-12-22 13:43:57) ---
+tick 18  2026-12-22 13:43:57  elapsed 00:00:56
+island    pid 23876  cpu 0.0%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 429 ms  p50/p95/max
+wsl vm    2.9%  (the Linux VM only)
+jitter    23 / 24 / 24 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 19  (2026-12-22 13:44:00) ---
+tick 19  2026-12-22 13:44:00  elapsed 00:00:59
+island    pid 23876  cpu 0.0%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 429 ms  p50/p95/max
+wsl vm    2.2%  (the Linux VM only)
+jitter    23 / 23 / 24 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 20  (2026-12-22 13:44:03) ---
+tick 20  2026-12-22 13:44:03  elapsed 00:01:02
+island    pid 23876  cpu 0.0%/core  rss 20.7 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  425 / 425 / 426 ms  p50/p95/max
+wsl vm    1.9%  (the Linux VM only)
+jitter    23 / 24 / 27 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 21  (2026-12-22 13:44:06) ---
+tick 21  2026-12-22 13:44:06  elapsed 00:01:05
+island    pid 23876  cpu 0.0%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  431 / 431 / 431 ms  p50/p95/max
+wsl vm    2.6%  (the Linux VM only)
+jitter    25 / 27 / 31 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 22  (2026-12-22 13:44:09) ---
+tick 22  2026-12-22 13:44:09  elapsed 00:01:08
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  427 / 427 / 428 ms  p50/p95/max
+wsl vm    1.9%  (the Linux VM only)
+jitter    23 / 25 / 26 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 23  (2026-12-22 13:44:11) ---
+tick 23  2026-12-22 13:44:11  elapsed 00:01:10
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  426 / 426 / 429 ms  p50/p95/max
+wsl vm    2.4%  (the Linux VM only)
+jitter    23 / 24 / 24 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 24  (2026-12-22 13:44:14) ---
+tick 24  2026-12-22 13:44:14  elapsed 00:01:13
+island    pid 23876  cpu 0.1%/core  rss 16.2 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  429 / 429 / 435 ms  p50/p95/max
+wsl vm    2.6%  (the Linux VM only)
+jitter    24 / 25 / 26 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 25  (2026-12-22 13:44:18) ---
+tick 25  2026-12-22 13:44:18  elapsed 00:01:17
+island    pid 23876  cpu 0.1%/core  rss 17.9 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  427 / 427 / 428 ms  p50/p95/max
+wsl vm    2.2%  (the Linux VM only)
+jitter    23 / 24 / 25 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 26  (2026-12-22 13:44:20) ---
+tick 26  2026-12-22 13:44:20  elapsed 00:01:19
+island    pid 23876  cpu 0.1%/core  rss 18.3 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call  428 / 428 / 433 ms  p50/p95/max
+wsl vm    2.6%  (the Linux VM only)
+jitter    23 / 25 / 26 ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side
+--- tick 27  (2026-12-22 13:44:23) ---
+tick 27  2026-12-22 13:44:23  elapsed 00:01:22
+island    pid 23876  cpu 0.0%/core  rss 18.3 MB  threads ?  handles ?
+win cpu   (add --ps to measure it - PowerShell is slow from WSL)
+cores     ?
+history   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   (0-100% of one core)
+win call   /  /  ms  p50/p95/max
+wsl vm    3.1%  (the Linux VM only)
+jitter     /  /  ms  p50/p95/max
+frames    no collector samples - run ./track.sh --collector on this side

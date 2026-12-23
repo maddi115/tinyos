@@ -23,7 +23,8 @@ the code.
 
 | file | what it is |
 |---|---|
-| `track.sh` | **the performance tracker** (v1.5). Run it in WSL; it measures `island.exe` from the outside and prints one block you can copy back to me - or a **live view** that refreshes every 3 seconds and never goes quiet. |
+| `track.sh` | **the performance tracker** (v1.7). Run it in WSL; it measures `island.exe` and prints one block you can copy back to me - or a **live view** that refreshes every 3 seconds and never goes quiet. A stuck Windows call can no longer silence it. |
+| `collect.ps1` | **the Windows-side collector**. Runs on Windows, measures `island.exe` there, writes one line per second to `C:\maddis\island-perf.txt`. The tracker reads that file first, so the numbers do not depend on the WSL -> Windows interop. |
 | `bench.c` | the pixel pass from `draw.c`, on its own, so the cost of our own drawing can be measured without Windows. This is where "4.25 ms per frame with the panel open" came from. |
 | `reports/` | the measurements you save (`./track.sh --save`). Every v3 change gets a "before" and an "after" report here. |
 
@@ -33,6 +34,8 @@ the code.
 cd ~/tinyos/island/perf
 
 ./track.sh                     # measure right now, print the block
+./track.sh --collector         # put collect.ps1 on the Windows side and start it
+./track.sh --watch             # follow the collector file (no interop - always works)
 ./track.sh --live              # LIVE: refreshes every 3 seconds, Ctrl-C to stop
 ./track.sh --live 1            # LIVE: refreshes every 1 second
 ./track.sh --label before-A1  # a named report
@@ -112,6 +115,237 @@ Two honest details: the Windows CPU load needs PowerShell, and PowerShell from W
 is slow, so it is refreshed every third tick and the age of the number is shown.
 And the live view measures the island's CPU over the time since the previous tick,
 so the first tick shows \`?\` (there is no previous tick to compare against).
+
+
+
+
+
+### v2.1 - `--live` printed NOTHING, and it was the argument parser
+
+The v2.0 run showed the unzip and then `^C` with no output at all - not even
+the start line. The cause was two lines of bash:
+
+- \`shift 2\` with only one argument left **fails** and leaves \`$#\` unchanged,
+  so the argument loop spun forever. \`--live\` with no period number hit
+  exactly that.
+- and the first attempt to fix it with a \`shift_n\` helper made it worse:
+  \`shift\` inside a function shifts **that function's** arguments, not the
+  script's, so the loop never advanced either.
+
+The parser now checks the count before shifting and does the shifting inline.
+Every combination was tested: \`--live\`, \`--live 1\`, \`--live --redraw\`,
+\`--collector\`, \`--dump\`, \`--cat\`, \`--watch\`, \`--seconds 2\`,
+\`--label foo\`, \`--ps\`, \`--save --label x\`.
+
+**The lesson:** a script that only ever runs on my sandbox is a script that has
+never been run. The parser was exercised here only now, and it was broken in a
+way that produced *no output at all* - which is the worst kind of bug, because
+it looks like the tool is doing nothing rather than being broken.
+
+### v2.0 - the output is saved as it runs, so you can just read it
+
+You asked for the thing that was missing: **the numbers must land on disk while
+the tracker runs**, so you can kill it and still have them.
+
+- every live tick is written to \`island/perf/reports/last.txt\`,
+- the final report goes there too,
+- \`./track.sh --cat\` prints that file and nothing else.
+
+So the whole loop is now:
+
+```bash
+cd ~/tinyos/island/perf
+./track.sh --live        # runs, writes last.txt every second
+# ... Ctrl+C whenever you want
+cat reports/last.txt     # the numbers, on disk, no re-measuring
+```
+
+### the hang that was left: win_unc ran cmd.exe at start-up
+
+\`win_unc\` worked out the Windows path of a file on the WSL filesystem. When
+\`wslpath\` was missing it fell back to **asking Windows** for the distro name -
+which meant running \`cmd.exe\` at start-up, before the first measurement. That
+call blocked, and that is the silence in the v1.9 run.
+
+\`win_unc\` now uses **only** \`wslpath\` or the \`WSL_DISTRO_NAME\` environment
+variable. It never executes anything. Asking Windows is only done by
+\`--collector\`, where it is bounded to 5 seconds.
+
+### v1.9 - the tracker does not go into Windows any more
+
+Two runs on the real machine came back with the start line and then nothing.
+The second one was still v1.8, and it hung in the same place: **starting the
+collector**. Every operation that goes from WSL *into* Windows - copying a
+file, running `cmd.exe` - can block for minutes when the Windows disk is
+asleep.
+
+So the tracker stopped going into Windows. The collector is started by **you**,
+in a Windows terminal, where it is native and instant:
+
+```bash
+cd ~/tinyos/island/perf
+./track.sh --collector        # prints the exact command to paste into Windows
+```
+
+It prints one line. Paste it into a Windows terminal (cmd or PowerShell), leave
+the window running, and come back:
+
+```bash
+./track.sh --live             # reads the samples the collector writes
+```
+
+The collector writes **two** files:
+
+- \`C:\maddis\island-perf.txt\` - the Windows side,
+- \`~/tinyos/island/perf/island-perf.txt\` - the WSL side, reached over the
+  \\wsl.localhost share. **Reading the WSL one never touches the Windows disk**,
+  so the tracker works even with Windows asleep.
+
+### --dump - everything in one command
+
+```bash
+./track.sh --dump
+```
+
+It prints the WSL-side samples, the Windows-side samples, the reports folder,
+the newest live log and the raw tasklist line - and it **cannot hang**: every
+read is bounded and the C: read runs in the background, so a sleeping disk
+only makes that one section empty.
+
+This is the command to paste back.
+
+### v1.8 - the tracker was hanging on a WRITE, not on a slow read
+
+Your run showed the start line and then nothing. The cause was mine, and it was
+not the interop:
+
+- **a READ of C: works even when Windows is asleep** (your unzip proved it -
+  that is a read of \`/mnt/c/Users/adamp/Downloads\`),
+- **a WRITE to C: blocks for minutes** while the disk is in standby.
+
+The tracker copied \`collect.ps1\` onto C: with \`cp\` as its first real action.
+That copy is a write, so it hung - silently, in the middle of the run, with the
+panel half-drawn.
+
+So the tracker **never writes to C: any more**. The collector is launched
+straight out of the WSL filesystem over the \`\\wsl.localhost\` share:
+
+```text
+\\wsl.localhost\Ubuntu\home\maddi\tinyos\island\perf\collect.bat
+```
+
+Windows runs that .bat, which runs collect.ps1, which writes **both**:
+
+- \`C:\maddis\island-perf.txt\` - the Windows-side copy,
+- \`~/tinyos/island/perf/island-perf.txt\` - the WSL-side copy, reached over
+  the 9p share. **Reading this one never touches the Windows disk at all**, so
+  it works even with Windows asleep.
+
+The tracker prefers the WSL-side copy and only falls back to the Windows one.
+
+Even the *copy* of the collector onto C: is done by Windows itself
+(\`cmd.exe /C copy\`), never by WSL - so the tracker never performs a write on
+the Windows disk at all.
+
+Two more things came out of that run:
+
+- **every long step now prints a heartbeat** (\`... still waiting for: <cmd> (Ns
+  of Ms)\`), so a slow call is visible instead of looking like a hang;
+- **the tracker prints where the stats are** before it measures anything.
+
+### where the stats live - the short answer
+
+| where | what | how to read it |
+|---|---|---|
+| the terminal | the block between the \`===\` lines | just look |
+| \`C:\maddis\island-perf.txt\` | the collector's raw samples, one per second | \`cat /mnt/c/maddis/island-perf.txt\` |
+| \`~/tinyos/island/perf/island-perf.txt\` | the same samples, on the WSL side | \`cat ~/tinyos/island/perf/island-perf.txt\` |
+| \`~/tinyos/island/perf/reports/\` | saved reports (\`--save\`) and \`live-*.log\` | \`ls -lt ~/tinyos/island/perf/reports/\` |
+
+### v1.7 - the tracker can no longer be silenced, and the stats have a home
+
+Two changes, both aimed at one thing: **the numbers must show up.**
+
+**1. Every Windows call now has a deadline we own.** The old tracker used
+`timeout` around the Windows binaries. `timeout` waits for the child it killed -
+and if the child is stuck in the kernel (a sleeping Windows disk, a wedged
+interop), `timeout` waits too, forever. That is the actual cause of the
+silence: not a slow call, but a call that never returns and never dies.
+
+So `win_run()` replaces `timeout`: the Windows command runs as a background job
+that writes a done-marker when it finishes, and **we poll for the marker
+ourselves**. When the deadline passes we walk away and leave the stuck job
+behind. The tracker never waits for a job it cannot kill.
+
+`--selftest` proves it on demand:
+
+```text
+deadline self-test (a job that never finishes must be abandoned):
+  win_run 2 sleep 60 -> took 2018 ms, timed_out=1 (expected ~2000 ms / 1)
+```
+
+**2. The Windows tools are probed lazily.** Probing them at startup cost up to
+14 seconds when Windows was asleep - that is most of the silence. Now nothing is
+probed until a number actually needs it, so the tracker starts instantly.
+
+**3. A second, independent way to get the numbers: the collector.**
+`collect.ps1` runs **on Windows**, measures `island.exe` there, and appends one
+line per sample to `C:\maddis\island-perf.txt`:
+
+```text
+2026-12-22T20:31:02 pid=8640 cpu=12.0 cpu1=100.0 rss=33.6MB thr=3 hnd=88 mach=12.1%
+```
+
+The WSL tracker reads that file first, because reading a file does not cross the
+WSL -> Windows boundary at all. `cpu1` is the island's own CPU as a percent of
+one core, `mach` is the whole Windows machine's load. The tracker falls back to
+`tasklist.exe` when the file is not there.
+
+## Where the stats live
+
+| where | what | how to read it |
+|---|---|---|
+| the terminal | the block between the `===` lines, and one panel per live tick | just look |
+| `C:\maddis\island-perf.txt` | the collector's raw samples, one per second | `cat /mnt/c/maddis/island-perf.txt` |
+| `~/tinyos/island/perf/reports/` | saved reports (`--save`) and the live log | `ls -lt ~/tinyos/island/perf/reports/` |
+
+The live run writes `live-<stamp>.log` (every tick) and `live-<stamp>.txt`
+(the final block) into `reports/`, and prints both paths when it stops.
+
+## The collector
+
+Run it on Windows - no WSL involved:
+
+```bat
+C:\maddis\collect.bat
+```
+
+or by hand:
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\maddis\collect.ps1
+```
+
+The tracker can put it in place and start it for you:
+
+```bash
+./track.sh --collector        # copies collect.ps1 to C:\maddis and starts it
+./track.sh --watch            # follow the collector file - no interop, always works
+```
+
+`--watch` is the mode that cannot fail: it only reads a text file, so it works
+even when Windows is asleep and the WSL interop is wedged.
+
+### v1.6 - the tools are PROBED, not stat-ed
+
+The last silence had one more layer: finding `tasklist.exe` meant a **stat** on
+`/mnt/c`, and a stat against a sleeping Windows disk can block for a very long
+time. So the tools are now found by **running** them (inside a timeout) instead of
+looking at them - one touch of `C:` per tool, always bounded.
+
+And the live view **heals**: if tasklist was not answering when the tracker
+started, it is re-probed every third tick, so the island numbers appear by
+themselves the moment Windows wakes up - no restart needed.
 
 ### v1.5 - nothing touches C: before the terminal shows something
 

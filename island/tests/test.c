@@ -26,7 +26,7 @@ static void FileTimeToSystemTime(const FILETIME *t, SYSTEMTIME *st) {
 }
 #define W 1080                   // the invisible canvas: the pill in the middle, room for a preview card on each side
 #define TOP 6                    // the pill hangs from the top, like the real Dynamic Island
-#define ISLAND_VERSION L"2.5.2"
+#define ISLAND_VERSION L"3.2"
 #define SECTIONS 3               // Downloads, Screenshots, home
 #define PER_PAGE 13              // newest files shown per folder
 #define KEEP 256                 // newest files remembered per folder (so you can page back)
@@ -83,6 +83,10 @@ static int pv_x = 0, pv_y = 0;
 static Preview *pv_cur = NULL;            // the preview being shown (the cache never throws this one away)
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// v3: the real island.c has this. The tests only need it to link.
+unsigned content_rev = 0;
+void app_content_changed(void) { content_rev++; }
 static void panel_add_entry(int s, const wchar_t *name, unsigned long long size, FILETIME when);
 int panel_page_count(int s);
 void panel_turn_page(int s, int delta);
@@ -114,7 +118,7 @@ static void panel_add_entry(int s, const wchar_t *name, unsigned long long size,
     if (n == KEEP) {
         if (CompareFileTime(&when, &files[s][n - 1].when) <= 0) return;   // older than everything we keep
         n--;                                                             // forget the oldest one
-    } else file_count[s] = ++n;
+    } else file_count[s] = n + 1;                                        // n = the new, still empty, last place
     int i = n;
     while (i > 0 && CompareFileTime(&files[s][i - 1].when, &when) < 0) { files[s][i] = files[s][i - 1]; i--; }
     wcsncpy(files[s][i].name, name, MAX_PATH - 1);
@@ -129,6 +133,7 @@ void panel_turn_page(int s, int delta) {
     page[s] += delta;
     if (page[s] < 0) page[s] = 0;
     if (page[s] >= pages) page[s] = pages - 1;
+    app_content_changed();
 }
 Hit panel_hit_test(int mx, int my) {
     Hit h = { HIT_NONE, 0, 0 };
@@ -196,21 +201,23 @@ void panel_fmt_age(wchar_t *out, size_t n, FILETIME when) {
     }
 }
 int panel_is_selected(int s, int idx) { return idx >= 0 && idx < file_count[s] && sel[s][idx]; }
-void panel_select_clear(void) { memset(sel, 0, sizeof sel); sel_count = 0; sel_last_s = sel_last_row = -1; }
+void panel_select_clear(void) { memset(sel, 0, sizeof sel); sel_count = 0; sel_last_s = sel_last_row = -1; app_content_changed(); }
 static void panel_select_set(int s, int idx, int on) {
     if (idx < 0 || idx >= file_count[s] || sel[s][idx] == on) return;
     sel[s][idx] = (unsigned char)on;
     sel_count += on ? 1 : -1;
 }
-void panel_select_only(int s, int idx) { panel_select_clear(); panel_select_set(s, idx, 1); sel_last_s = s; sel_last_row = idx; }
+void panel_select_only(int s, int idx) { panel_select_clear(); panel_select_set(s, idx, 1); sel_last_s = s; sel_last_row = idx; app_content_changed(); }
 void panel_select_toggle(int s, int idx) {
     if (idx < 0 || idx >= file_count[s]) return;
     panel_select_set(s, idx, !sel[s][idx]);
     sel_last_s = s; sel_last_row = idx;
+    app_content_changed();
 }
 void panel_select_range(int s, int a, int b) {              // every file between two rows of one section
     if (a > b) { int t = a; a = b; b = t; }
     for (int i = a; i <= b; i++) panel_select_set(s, i, 1);
+    app_content_changed();
 }
 void panel_select_page(int s) {                             // everything on the page you are looking at
     for (int r = 0; r < rows_per_page; r++) {
@@ -218,6 +225,7 @@ void panel_select_page(int s) {                             // everything on the
         if (idx >= file_count[s]) break;
         panel_select_set(s, idx, 1);
     }
+    app_content_changed();
 }
 static int preview_ends_ci(const wchar_t *name, const wchar_t *ext) {      // does the name end in ".ext" (any letter case)?
     size_t n = wcslen(name), e = wcslen(ext);

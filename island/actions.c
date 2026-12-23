@@ -40,6 +40,8 @@ static void actions_say_copied(int s, int copied, int skipped) {
 void actions_files_dropped(HDROP drop) {
     POINT p;
     DragQueryPoint(drop, &p);
+    ClientToScreen(win, &p);
+    p.x -= win_x; p.y -= win_y;                               // now in canvas pixels, like everything else
     if (panel_hit_test(p.x, p.y).kind == HIT_NONE) {          // dropped beside the island, not on it: leave the files alone
         DragFinish(drop);
         app_status(L"drop files on the island to copy them");
