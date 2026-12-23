@@ -327,6 +327,7 @@ static float app_fade(float cur, float want, float rate, float dt) {
 // Speeds are in pixels per second.
 #define SPRING_QUICK 19.0f
 #define SPRING_BOUNCE 0.80f
+#define NOTIFY_TAG 0x4D444F53             // "MDOS": this message is for the island
 #define WM_ISLAND_DRAG  (WM_APP + 4)      // the tick -> the window: start carrying the file
 static void app_spring(float *now, float *speed, float goal, float quick, float bounce, float dt) {
     float x = *now - goal, v = *speed, e;
@@ -705,6 +706,17 @@ static LRESULT CALLBACK app_on_event(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         else if (hit.kind == HIT_PANEL) panel_select_clear();            // the empty parts of the panel clear the selection
         return 0;
     }
+    case WM_COPYDATA: {                                         // island.exe --notify "hello", from any terminal
+        COPYDATASTRUCT *cd = (COPYDATASTRUCT *)lp;
+        char text[MAX_MSG + 1];
+        if (!cd || cd->dwData != NOTIFY_TAG || !cd->lpData || cd->cbData == 0) return FALSE;
+        DWORD n = cd->cbData < MAX_MSG ? cd->cbData : MAX_MSG;
+        memcpy(text, cd->lpData, n);
+        text[n] = 0;
+        app_show_message(text);
+        app_asleep = 0;
+        return TRUE;
+    }
     case WM_MOUSEMOVE:   app_asleep = 0; return 0;               // you reached for it: wake up now, not on the next timer
     case WM_ISLAND_DRAG: {
         wchar_t path[MAX_PATH * 2 + 2];
@@ -784,8 +796,30 @@ static BOOL CALLBACK island_enum(HWND h, LPARAM close_it) {
     return TRUE;
 }
 
+// "island.exe --notify hello": hand the words to the island that is already on screen, and leave.
+// 0 = shown, 1 = there is no island. (-1 = this is not that kind of start)
+static int notify_and_leave(void) {
+    int n = 0, answer = -1;
+    wchar_t **arg = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (arg && n >= 2 && wcscmp(arg[1], L"--notify") == 0) {
+        HWND there = FindWindowW(L"hellow_meow_island", NULL);
+        char text[MAX_MSG * 3 + 1];
+        int len = n >= 3 ? WideCharToMultiByte(CP_UTF8, 0, arg[2], -1, text, sizeof text, NULL, NULL) : 0;
+        answer = 1;
+        if (there && len > 1) {
+            COPYDATASTRUCT cd = { NOTIFY_TAG, (DWORD)(len - 1), text };
+            DWORD_PTR shown = 0;
+            if (SendMessageTimeoutW(there, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 2000, &shown) && shown) answer = 0;
+        }
+    }
+    if (arg) LocalFree(arg);
+    return answer;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     (void)prev; (void)cmd; (void)show;
+    int said = notify_and_leave();
+    if (said >= 0) return said;
     // Only one pill at a time. If one is already open, THIS copy takes its place:
     // the old one is asked to close and we wait for it to go.
     // (Before this, the new copy left quietly at the mutex and the island looked
@@ -880,7 +914,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     app_load_icon();                                                         // dot.png next to island.exe, if there is one
     isl_init(&island);                                                       // it starts lit
     gr_init(&gesture);
-    app_show_message("v3.2 - press a file row and drag it out");           // and it says hello, so it is never just there
+    app_show_message("v3.3 - press a file row and drag it out");           // and it says hello, so it is never just there
     app_set_goal();
     draw_frame();
     ShowWindow(win, SW_SHOWNOACTIVATE);                                  // AND IT IS SHOWN - a window that is never

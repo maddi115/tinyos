@@ -25,6 +25,22 @@ Do not use it, build it or bring it back unless they ask.
 
 The island is a **Windows** program (built from Ubuntu with mingw-w64).
 
+**Since 2026-12-23 the main thing is `foundation/`**: the maddis directory, a command used from the normal
+Ubuntu terminal. The user asked for the logo to be decoration only and for their own terminal to be used, so
+do not build another prompt. `kernel.c` is the old prompt: keep it working, do not grow it.
+
+- `foundation/core/` is installed to `~/maddis/core` by `foundation/install.sh`, which must never touch
+  `apps/`, `guests/`, `allowed/` or `files/`.
+- **The folder decides the trust**: `apps/` = the user's own, `guests/` = always sandboxed. Never add another way.
+- **Fail closed.** If a lock can't be put on, the guest does not run.
+- **Never trust the mailbox.** Copy a note out, then check it. Keep our own counts (`run.c`).
+- Allowing a new system call in `lock_forever()` needs a new attack in `core/tests/` and a line in `cmd_check()`.
+  Check that the attack gets through with the lock off: one of them was once a dud (gcc removed its loop).
+- **Neon blue means "you are in maddis"** (`core/shell.sh`): only inside the directory. Color the user's own prompt,
+  never replace it.
+- `make check` must say "the sandbox holds" before anything is handed over.
+- Messages reach the island with `island.exe --notify "text"` (`WM_COPYDATA`), not over port 4444.
+
 ---
 
 ## 2. Scope - what to touch, what to leave alone
@@ -205,7 +221,7 @@ Each of these cost a version. They are all still true.
 
 ## 8. Where we are now
 
-- **The island is at v3.2** (the panel footer shows the version). v3.0 was never released: its smaller
+- **The island is at v3.3** (the panel footer shows the version). v3.0 was never released: its smaller
   window broke every click. v3.2 was run and measured under Wine (see `CHECKLIST.md`), drag-out included.
 - **v2.5.2 is not verified on Windows yet.** The sandbox can prove the logic (422 checks) and
   that it builds clean, but the drag itself, the drag image, the fade and the focus are the
@@ -246,6 +262,7 @@ Each of these cost a version. They are all still true.
 | **v3.0** | **the island stops eating the CPU** - real clock, dirty-rect upload, idle sleep, F3 HUD (never released: clicks were broken) |
 | **v3.1** | **clicks fixed, a frame is only drawn when it would look different, the mouse hook has its own thread** |
 | **v3.2** | **one frame per screen refresh, the drag is Explorer's own and really drops, CPU and memory in the pill** |
+| **v3.3** | **`--notify` from any terminal; `&` shows in names and messages** |
 
 ---
 

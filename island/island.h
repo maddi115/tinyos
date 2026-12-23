@@ -26,7 +26,7 @@
 #define MSG_MAX_H 160            // a message is never taller than this
 
 // ---------- the file panel (open while your mouse is over the island) ----------
-#define ISLAND_VERSION L"3.2"
+#define ISLAND_VERSION L"3.3"
 #define SECTIONS 3               // Downloads, Screenshots, home
 #define PER_PAGE 13              // newest files shown per folder
 #define KEEP 256                 // newest files remembered per folder (so you can page back)

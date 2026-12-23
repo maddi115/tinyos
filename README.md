@@ -1,146 +1,43 @@
-# maddis-os
+# maddis
 
-A tiny operating system design, written in plain C, that you can run like a normal program.
-It comes with **the island**: a small pill at the top of your Windows screen.
+Your own small directory of files and C apps, inside your normal terminal.
+It comes with **the island**: a pill at the top of your Windows screen.
 
 ---
 
 ## Start it
 
-From Ubuntu:
+From Ubuntu, type:
 
 ```
-cd /mnt/c/maddis && cmd.exe /c start-maddis.bat
+maddis
 ```
 
-Or double-click `C:\maddis\start-maddis.bat` in Windows.
+You see the logo and your directory. You are still in your normal terminal.
 
-Two things open:
+**Neon blue means you are in maddis.** Type `cd ~/maddis` and your prompt turns blue. Leave, and it goes
+back to normal.
 
-1. **The island**: the pill at the top of your screen.
-2. **maddis-os**: a prompt that says `maddis-os />`.
-
-Try these:
-
-```
-help
-how
-write a.txt hello
-ls
-notify hello
-```
-
-**Turn it off:** type `exit` (or press Ctrl+C twice). For the island: right-click it, then **Quit**.
-Your files stay saved.
+To start the island, type `maddis island`. Or double-click `C:\maddis\start-maddis.bat` in Windows:
+that opens both.
 
 ---
 
-## After you change the code
-
-1. Type `exit` in maddis-os.
-2. Run this in Ubuntu:
+## Your directory
 
 ```
-cd ~/tinyos && make windows
+~/maddis/
+|
+|-- core/       THE FOUNDATION      runs apps and checks what they ask for
+|-- apps/       YOUR APPS           trusted
+|-- guests/     OTHER PEOPLE'S APPS always sandboxed
+|-- allowed/    what you said guests may do
+|-- files/      YOUR FILES          plain files: use cd, ls, any editor
+|-- build/      finished programs
+`-- live        cpu, ram and running apps, made when you ask (maddis live)
 ```
 
-3. Start it again.
-
-If it says `Permission denied`, maddis-os or the island is still open. Close both and try again.
-
-First time only, install the compilers:
-
-```
-sudo apt install -y build-essential gcc-mingw-w64-x86-64
-```
-
----
-
-## How it works
-
-```
-        YOU
-         |  keyboard + screen
-         v
-  +----------------+                  +----------------+
-  |  THE OS        |  <-- MAILBOX --  |  THE APP       |
-  |  thread 0      |     (shared      |  thread 1      |
-  |                |      memory)     |                |
-  |  files         |                  |  does its work |
-  |  network       |                  |  leaves notes  |
-  |  commands      |  -- answers -->  |  for the OS    |
-  +----------------+                  +----------------+
-         |
-         |  localhost:4444
-         v
-    THE ISLAND (island.exe)
-```
-
-1. `maddis.exe` starts **two threads**: one is the OS, one is the app.
-2. The OS thread goes around a loop: any notes from the app? any network messages? any keys?
-3. When the app needs something, like saving a file, it leaves a note in the **mailbox**.
-4. The OS picks up the note, does the job, and leaves an answer.
-5. When nothing happens for a while, both threads rest, so your PC stays fast.
-
-Type `how` inside maddis-os to see this with live counts.
-
----
-
-## The Jonathan Blow idea
-
-Jonathan Blow is a game developer who says operating systems have too many layers, and were
-not designed for computers with many cores. He has not published a full design.
-**maddis-os is our own try at building on those ideas.**
-
-| Idea | In maddis-os | Where to look |
-|---|---|---|
-| Give the OS its own core | **Partly.** It has its own thread. Windows picks the core. | `kmain()` in `kernel.c` |
-| Apps leave notes, instead of stopping to call the OS | **Yes**, between our app and our OS | `mailbox`, `filebox` in `kernel.c` |
-| Fewer layers | **Partly.** Ours are few, but Windows is still underneath. | `arch/host/host.c` |
-| No outside libraries | **Yes** in `kernel.c`. `host.c` uses only what Windows or Linux comes with. | `arch/host/host.c` |
-| Many apps on many cores | **Not yet.** One app, and its jobs are built in. | `app_main()` in `kernel.c` |
-
-**Good to know:** the commands you type (`ls`, `write`, `cat`) run inside the OS itself, so they don't
-use the mailbox. To watch the mailbox work, type `run 5`, `appfiles` or `speedtest`.
-
-`speedtest` sends 200,000 numbers two ways: one trip into Windows for each number, and through the
-mailbox. It prints both times.
-
-Two more ideas it follows:
-
-- **Terry Davis (TempleOS):** one person should be able to read the whole OS.
-- **Small files should be cheap:** a file is just a name and its bytes.
-
----
-
-## Is it a real OS?
-
-**Not in the strict sense.** It has the parts of one (a shell, files, messages, networking), but
-Windows or Linux runs underneath and handles the screen, the disk and the network card.
-
-There used to be a version that booted by itself on a pretend computer (a VM). It was an experiment.
-It is kept in `archive/vm` and nothing here uses it.
-
----
-
-## The files in this project
-
-```
-tinyos/
-|-- kernel.c            the whole OS: commands, files, mailboxes, messages
-|-- arch/host/
-|   |-- host.c          everything borrowed from Windows, Linux or Mac
-|   `-- arch.h          connects kernel.c to host.c
-|-- island/             the pill (its own guide: island/ARCHITECTURE.md)
-|-- windows/            start-maddis.bat
-|-- Makefile            how it all gets built
-|-- disk.img            saved files, when you run ./maddis in Ubuntu
-|-- contextforagents.md rules for AI helpers
-`-- archive/vm/         the old VM experiment, not used
-```
-
-To understand the OS, read `kernel.c` in this order: `THE MAILBOX`, `FILES THROUGH THE MAILBOX`,
-`app_main`, `kmain`.
+**The folder decides how much an app is trusted.** Nothing else does.
 
 ---
 
@@ -148,60 +45,116 @@ To understand the OS, read `kernel.c` in this order: `THE MAILBOX`, `FILES THROU
 
 | Type this | What it does |
 |---|---|
-| `help` | show all commands |
-| `how` | how maddis-os works, in one picture |
-| `ls` | list your files |
-| `tree` | show all your files and folders |
-| `write a.txt hi` | make a file |
-| `write a.txt` | type or paste many lines, then a line with just `.` |
-| `cat a.txt` | show a file |
-| `rm a.txt` | delete a file for good |
-| `mkdir notes` | make a folder |
-| `cd notes` | go into a folder (`cd ..` to go back) |
-| `pwd` | show which folder you're in |
-| `size` | how many bytes everything uses |
-| `notify hi` | show a message on the island |
-| `send hi` | message the other maddis-os window |
-| `sendfile a.txt` | send it a file |
-| `net` | network status |
-| `cores` | what the OS and the app are doing |
-| `run 5` | the app sends 5 notes through the mailbox |
-| `appfiles` | the app saves and reads a file through the mailbox |
-| `speedtest` | Windows calls against the mailbox |
-| `bytes hi` | see letters as on/off switches |
-| `echo hi` | print what you type |
-| `clear` | clean the screen |
-| `whoami`, `uname` | who you are, what this is |
-| `exit` | turn it off |
-
-`ls` and `tree` show the files **inside maddis-os**. They don't show this project's code or your
-Windows files.
+| `maddis` | show your directory |
+| `maddis new hello` | make a new app |
+| `maddis run hello` | build it and run it (Ctrl+C stops it) |
+| `maddis stop hello` | stop it from another terminal |
+| `maddis notify build done` | pop up a message on the island |
+| `maddis live` | CPU, memory and running apps |
+| `maddis island` | start the island and go to your directory |
+| `maddis check` | attack the sandbox and see if it holds |
 
 ---
 
-## Where your files are saved
+## Write an app
 
-Everything is in one file called `disk.img`, in the folder you start maddis-os from:
+`maddis new hello` makes `apps/hello/main.c`:
 
-- Started from Windows: `C:\maddis\disk.img`
-- Started with `./maddis` in Ubuntu: `~/tinyos/disk.img`
+```c
+#include "maddis.h"
 
-These are **two separate disks**. `make windows` never overwrites the one in `C:\maddis`.
-`make wipe` erases the ones in `~/tinyos`.
+void app(void) {
+    maddis_print("hello from hello");
+}
+```
+
+Everything an app can do is in one short file, `core/maddis.h`: print, save and read its own files,
+pop up on the island, see CPU and memory, and rest.
+
+Apps in `apps/` can also use all of normal C, like `printf` and `fopen`.
+
+### Share an app
+
+Send its folder. The other person puts it in their `guests/` folder and types `maddis run`.
+
+An app that will be a guest can only use what is in `maddis.h`. If it wants to pop up on the island
+or see CPU and memory, add a file called `wants.txt` with `notify` or `live` in it, one per line.
+The person running it is asked once.
 
 ---
 
-## Chat between two windows
+## The sandbox
+
+| | Your apps | Guests |
+|---|---|---|
+| Its own `files/` folder | yes | yes, 1 MB at most |
+| Pop up on the island | yes | only if you say yes, with its name in front |
+| Your files | yes | **no** |
+| Internet | yes | **no** |
+| Start other programs | yes | **no** |
+| Memory | no limit | 64 MB |
+| A whole CPU core for 10 seconds | yes | it gets stopped |
+
+How it works:
 
 ```
-./maddis a          window A, start this first
-./maddis b          window B, has its own disk
+guest --> mailbox --> core checks it --> yes or no
+  |
+  X  Linux refuses everything else
 ```
 
-Then type `send hello` in either one.
+1. **While it is built**, gcc runs in a small closed room. It can see the compiler and the app, not your files.
+2. **Before its first line runs**, Linux is told to refuse everything except: open the mailbox, wait, and exit.
+   Break that rule and the app is ended on the spot. It can't be switched off again.
+3. If a lock can't be put on, the guest does not run.
 
-For another PC on your network, add its address: `./maddis a 192.168.1.20`. That PC runs
-`./maddis b` with your address. Messages are **not encrypted**, so don't send anything private.
+**Its limits.** No sandbox is perfect. A bug in Linux itself could still let something out, so be careful
+with code from strangers. To trust a guest fully, move its folder to `apps/`. Read its code first.
+
+It works in Ubuntu (also inside Windows) on normal PC chips. It does not run on Windows alone or on a Mac.
+
+---
+
+## Where the ideas come from
+
+Inspired by these people and projects. None of them made or approved this.
+
+| From | The idea | Here |
+|---|---|---|
+| Jonathan Blow | few layers, plain files, no package manager | an app is one folder and one `.c` file |
+| Jonathan Blow | leave notes instead of stopping to call the OS | the mailbox. For a guest it is the only way out |
+| Hans Reiser | small things can each be their own small file | `allowed/` has one tiny file per guest |
+| Plan 9 | ask for live numbers by name | `maddis live cpu` |
+| Terry Davis | one person can read all of it | `core/` is about 1,100 lines |
+
+Not built yet: packing everything into one `.pak` file, and a web version.
+
+---
+
+## The project
+
+```
+tinyos/
+|-- foundation/       the maddis directory: core/, starter apps, install.sh
+|   `-- core/         read in this order: maddis.h, mailbox.h, run.c, box.c
+|-- island/           the pill (its own guide: island/ARCHITECTURE.md)
+|-- windows/          start-maddis.bat
+|-- kernel.c          the old maddis-os prompt
+|-- arch/host/        what kernel.c borrows from Windows and Linux
+|-- contextforagents.md   rules for AI helpers
+`-- archive/vm/       the old VM experiment, not used
+```
+
+Change the foundation in `foundation/core`, not in `~/maddis/core`: installing replaces that one.
+
+After you change something:
+
+```
+cd ~/tinyos && make check          the directory and the sandbox
+cd ~/tinyos && make windows        the island (quit it first)
+```
+
+First time only: `sudo apt install -y build-essential gcc-mingw-w64-x86-64`
 
 ---
 
@@ -223,30 +176,15 @@ Point at the pill to see your newest files from Downloads, Screenshots and your 
 | `F3` | show speed numbers |
 | `Esc` | close the menu, then clear the selection, then close the island |
 
-- Top right of the open island: CPU and memory of the **island**, then of your **whole PC**.
-  Both CPU numbers are out of 100% of the PC, like Task Manager.
-- Green dot: connected to maddis-os. Grey dot: waiting for it.
+- Top right: CPU and memory of the **island**, then of your **whole PC**, like Task Manager.
 - To use your own picture, put `dot.png` next to `island.exe` in `C:\maddis`.
-- It dims when you move away, and stops drawing when nothing changes.
+- The dot is green only while the old maddis-os prompt is open. Messages work either way.
 - It never overwrites a file, and sends nothing over the internet.
 
 ---
 
-## What it can't do yet
+## The old maddis-os prompt
 
-- Run your own C programs inside it.
-- Hold much: 16 files, 1 KB each, 7 folders.
-- Protect itself: a crash in the app closes maddis-os too.
-- Survive a power cut in the middle of a save.
-
----
-
-## Linux and Mac
-
-Linux: `make`, then `./maddis`. The island is Windows only.
-
-Mac (not tested):
-
-```
-cc -O2 -fno-builtin -Iarch/host kernel.c arch/host/host.c -o maddis && ./maddis
-```
+The first version was its own prompt with its own files. It still works: `C:\maddis\start-maddis-os.bat`,
+or `make && ./maddis` in Ubuntu. Type `how` in it to see how its mailbox works.
+Its files were copied into `files/from-maddis-os` when you installed.

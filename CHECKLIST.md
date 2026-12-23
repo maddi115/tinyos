@@ -1,3 +1,13 @@
+# the maddis directory + island v3.3
+
+## Please check on your machine
+
+- [ ] `maddis check` says "the sandbox holds". (Checked on plain Linux as a normal user, not inside Windows.)
+- [ ] `maddis notify hello` pops up on the island. (Checked under Wine, not from Ubuntu into Windows.)
+- [ ] `start-maddis.bat` opens the island and an Ubuntu terminal with the logo.
+
+---
+
 # island v3.2 - smooth, with real dragging
 
 | | before (v3.1) | now |

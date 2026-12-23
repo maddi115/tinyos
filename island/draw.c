@@ -103,7 +103,7 @@ static void draw_menu_text(void) {
     for (int i = 0; i < MENU_ITEMS; i++) {
         SetTextColor(canvas, GDI(menu_item_enabled(i) ? C_FG : C_FOOT));     // greyed out when it cannot be done
         RECT box = { menu_x + 14, menu_y + MENU_PAD + i * MENU_ROW, menu_x + MENU_W - 10, menu_y + MENU_PAD + (i + 1) * MENU_ROW };
-        DrawTextW(canvas, menu_name[i], -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(canvas, menu_name[i], -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
 }
 
@@ -205,7 +205,7 @@ static void draw_panel_text(float left, float right) {
         SelectObject(canvas, font_head);
         SetTextColor(canvas, GDI(C_FG));
         box = (RECT){ (LONG)(left + 16), (LONG)y0, (LONG)(right - 120), (LONG)(y0 + HEAD_H) };
-        DrawTextW(canvas, section_name[s], -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextW(canvas, section_name[s], -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 
         // the count badge beside the folder name (its background is painted in the pixel pass)
         wchar_t cnt[16];
@@ -220,13 +220,13 @@ static void draw_panel_text(float left, float right) {
         badge_y1[s] = badge_y0[s] + 16;
         SetTextColor(canvas, GDI(C_MUTED));
         box = (RECT){ (LONG)badge_x0[s], (LONG)badge_y0[s], (LONG)badge_x1[s], (LONG)badge_y1[s] };
-        DrawTextW(canvas, cnt, -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(canvas, cnt, -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
         if (!folder_ok[s]) {                                           // Windows can't find this folder
             SelectObject(canvas, font_row);
             SetTextColor(canvas, GDI(C_MUTED));
             box = (RECT){ (LONG)(badge_x1[s] + 10), (LONG)y0, (LONG)(right - 120), (LONG)(y0 + HEAD_H) };
-            DrawTextW(canvas, L"(no folder)", -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(canvas, L"(no folder)", -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
 
         int pages = panel_page_count(s);                                     // "< 1/5 >" when there is more than one page
@@ -235,11 +235,11 @@ static void draw_panel_text(float left, float right) {
             SetTextColor(canvas, GDI(C_MUTED));
             swprintf(tmp, 64, L"%d/%d", page[s] + 1, pages);
             box = (RECT){ (LONG)(right - 76), (LONG)y0, (LONG)(right - 36), (LONG)(y0 + HEAD_H) };
-            DrawTextW(canvas, tmp, -1, &box, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(canvas, tmp, -1, &box, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             box = (RECT){ (LONG)(right - 98), (LONG)y0, (LONG)(right - 76), (LONG)(y0 + HEAD_H) };
-            DrawTextW(canvas, L"<", -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(canvas, L"<", -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             box = (RECT){ (LONG)(right - 30), (LONG)y0, (LONG)(right - 8), (LONG)(y0 + HEAD_H) };
-            DrawTextW(canvas, L">", -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(canvas, L">", -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
 
         SelectObject(canvas, font_row);
@@ -249,14 +249,14 @@ static void draw_panel_text(float left, float right) {
             float ry = y0 + HEAD_H + r * ROW_H;
             SetTextColor(canvas, GDI(C_FG));
             box = (RECT){ (LONG)(left + 16), (LONG)ry, (LONG)(right - 190), (LONG)(ry + ROW_H) };
-            DrawTextW(canvas, files[s][idx].name, -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextW(canvas, files[s][idx].name, -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
             SetTextColor(canvas, GDI(C_MUTED));
             panel_fmt_age(tmp, 64, files[s][idx].when);
             box = (RECT){ (LONG)(right - 180), (LONG)ry, (LONG)(right - 84), (LONG)(ry + ROW_H) };
-            DrawTextW(canvas, tmp, -1, &box, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(canvas, tmp, -1, &box, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             panel_fmt_size(tmp, 64, files[s][idx].size);
             box = (RECT){ (LONG)(right - 78), (LONG)ry, (LONG)(right - 16), (LONG)(ry + ROW_H) };
-            DrawTextW(canvas, tmp, -1, &box, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(canvas, tmp, -1, &box, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         }
     }
 
@@ -269,7 +269,7 @@ static void draw_panel_text(float left, float right) {
     else if (sel_count) swprintf(hint, 200, L"%d selected   Ctrl+C copy   Ctrl+X cut   Ctrl+V paste   Del", sel_count);
     else          swprintf(hint, 200, L"v" ISLAND_VERSION L"   click = select   double-click = open   right-click = menu");
     const wchar_t *foot = drag_active ? hint : (clock_t_ < status_until ? status : hint);
-    DrawTextW(canvas, foot, -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextW(canvas, foot, -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 // The words are written once, for a panel that is fully open, and then only slid into place.
@@ -346,7 +346,7 @@ void draw_frame(void) {
         if (line_count == 1) {
             SelectObject(canvas, font);
             RECT box = { (LONG)(shot_x + SHOT_W + 8), (LONG)(pill_cy - 20), (LONG)(right - zone * 0.5f), (LONG)(pill_cy + 20) };
-            DrawTextW(canvas, lines[0], -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextW(canvas, lines[0], -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
         } else {                                                        // ASCII art: typewriter font, lined up left
             SelectObject(canvas, mono);
             float y0 = pill_cy - line_count * line_h / 2.0f;

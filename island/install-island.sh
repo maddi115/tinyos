@@ -1,7 +1,7 @@
 #!/bin/sh
 # install the island into C:\maddis (run this from WSL)
 # it stops the old island first, copies island.exe and the Inter fonts, and
-# then checks that the version string inside the copy really is 3.2
+# then checks that the version string inside the copy really is 3.3
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -32,11 +32,11 @@ cp "$HERE"/fonts/*.ttf "$DEST/" 2>/dev/null || true
 cp "$HERE"/fonts/LICENSE.txt "$DEST/" 2>/dev/null || true
 
 # 5. did the right version land there?
-V=$(tr -d '\000' < "$DEST/island.exe" | grep -a -o '3\.2' | head -1)
-if [ "$V" = "3.2" ]; then
-  echo "installed: C:\\maddis\\island.exe is v3.2"
+V=$(tr -d '\000' < "$DEST/island.exe" | grep -a -o '3\.3' | head -1)
+if [ "$V" = "3.3" ]; then
+  echo "installed: C:\\maddis\\island.exe is v3.3"
   echo "now run:  C:\\maddis\\island.exe"
 else
-  echo "WARNING: the copy in $DEST does not say 3.2"
+  echo "WARNING: the copy in $DEST does not say 3.3"
   exit 1
 fi
